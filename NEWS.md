@@ -1,5 +1,9 @@
 # nlmixr2extra (development version)
 
+* Added `bsvReduction()`, which compares the random effect variances of two
+  fits (like a model without and with a covariate) and gives the reduction in
+  percent for each random effect in both.
+
 * The fitting drivers (`bootstrapFit()`, `preconditionFit()`,
   `multistart()`, `covarSearchAuto()`, `resSearch()`, `iivSearch()`,
   `rerunTopN()`, `linearize()`, `profile()`, `profileFixed()`,
