@@ -27,6 +27,9 @@
 #' parameters.  When the fits have a different number of observations, or their
 #' OFVs are different types (like FOCEi and Gaussian quadrature), the change in
 #' OFV is `NA` too.  Use [nlmixr2est::setOfv()] to give both fits the same type.
+#' Only the name of the type (`fit$ofvType`) is compared, and some methods share
+#' one, like "foce" and "focep" or REML and ML with "nlme".  Use the same method
+#' for both fits.
 #'
 #' @param base the reference fit, for example without the covariate
 #' @param fit the fit to compare with `base`
@@ -40,7 +43,8 @@
 #'   - `deltObjf`: the change in OFV between the fits, the same in every row
 #'
 #'   The attributes `objfBase`, `objfFit`, `deltObjf`, `dof` and `pchisqr` have
-#'   the OFV of each fit, the change, the degrees of freedom and the p-value.
+#'   the OFV of each fit, the change, the degrees of freedom (negative when `fit`
+#'   is the smaller model) and the p-value.
 #'   They are shown below the table when it is printed.
 #' @export
 #' @examples
@@ -132,8 +136,9 @@ bsvReduction <- function(base, fit) {
 print.bsvReduction <- function(x, ...) {
   print(as.data.frame(x), ...)
   .delt <- attr(x, "deltObjf")
-  if (is.null(.delt)) {
-    # some functions drop the attributes
+  if (is.null(.delt) || !identical(unique(x$deltObjf), .delt)) {
+    # some functions drop the attributes, and `rbind()` keeps the ones of the
+    # first comparison
     return(invisible(x))
   }
   cat(sprintf("\nOFV    : base %.3f -> fit %.3f", attr(x, "objfBase"), attr(x, "objfFit")))
@@ -160,9 +165,10 @@ print.bsvReduction <- function(x, ...) {
   # the objective function is first, since it can be calculated on demand and
   # then sets the type
   .ret <- list(objfBase = base$objf, objfFit = fit$objf)
-  .type <- c(base$ofvType, fit$ofvType)
-  .sameType <- tolower(.type[1]) == tolower(.type[2])
-  if (!.sameType) {
+  .type <- c(.bsvOfvType(base), .bsvOfvType(fit))
+  .same <- sameData
+  if (!identical(tolower(.type[1]), tolower(.type[2]))) {
+    .same <- FALSE
     warning(
       "the fits have different types of objective functions (",
       .type[1],
@@ -171,11 +177,46 @@ print.bsvReduction <- function(x, ...) {
       "), so they are not compared; see 'setOfv()'",
       call. = FALSE
     )
+  } else if (sameData && !.bsvSameConstant(base, fit)) {
+    .same <- FALSE
+    warning(
+      "the objective functions leave out different constants (like 'adjObf'), so they are not compared",
+      call. = FALSE
+    )
   }
-  .ret$deltObjf <- if (sameData && .sameType) .ret$objfFit - .ret$objfBase else NA_real_
-  .ret$dof <- as.integer(attr(stats::logLik(fit), "df") - attr(stats::logLik(base), "df"))
+  .ret$deltObjf <- if (.same) .ret$objfFit - .ret$objfBase else NA_real_
+  .ret$dof <- .bsvNpar(fit) - .bsvNpar(base)
   .ret$pchisqr <- .bsvPchisqr(.ret$deltObjf, .ret$dof)
   .ret
+}
+
+#' Type of the objective function
+#' @param fit nlmixr2 fit
+#' @return the type, `"unknown"` when the fit does not have it
+#' @noRd
+.bsvOfvType <- function(fit) {
+  .type <- fit$ofvType
+  if (length(.type) != 1L || is.na(.type)) "unknown" else .type
+}
+
+#' Is the objective function the same distance from -2 log-likelihood in both fits?
+#' @param base,fit nlmixr2 fits
+#' @return `FALSE` when they differ, `TRUE` otherwise, also when it is not known
+#' @noRd
+.bsvSameConstant <- function(base, fit) {
+  .const <- function(x) x$objf + 2 * as.numeric(stats::logLik(x))
+  !isTRUE(abs(.const(fit) - .const(base)) > 0.01)
+}
+
+#' Number of estimated parameters
+#'
+#' This is not from `logLik()`, whose degrees of freedom leave out the
+#' mu-referenced parameters for methods like "mfocei".
+#' @param fit nlmixr2 fit
+#' @return number of parameters that are not fixed
+#' @noRd
+.bsvNpar <- function(fit) {
+  sum(!fit$ui$iniDf$fix)
 }
 
 #' One-sided likelihood ratio test
