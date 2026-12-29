@@ -2,7 +2,9 @@
 
 * Added `bsvReduction()`, which compares the random effect variances of two
   fits (like a model without and with a covariate) and gives the reduction in
-  percent for each random effect in both.
+  percent for each random effect in both.  It also gives the change in
+  objective function (`deltObjf`, negative is an improvement, like
+  'nlmixr2scm') and prints it with the p-value of the likelihood ratio test.
 
 * The fitting drivers (`bootstrapFit()`, `preconditionFit()`,
   `multistart()`, `covarSearchAuto()`, `resSearch()`, `iivSearch()`,
