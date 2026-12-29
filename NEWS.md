@@ -1,5 +1,10 @@
 # nlmixr2extra (development version)
 
+* Added `ciCompare()`, which compares the confidence intervals of any number of
+  methods: covariances of the fit, `bootstrapFit()`, `profile()`, 'nlmixr2boot',
+  'nlmixr2llp', 'nlmixr2sir', other fits and your own intervals or samples.  It
+  gives the bias, the asymmetry and the relative width, and has a `plot()` method.
+
 * Added `bsvReduction()`, which compares the random effect variances of two
   fits (like a model without and with a covariate) and gives the reduction in
   percent for each random effect in both.  It also gives the change in
