@@ -34,7 +34,7 @@ test_that("the first method matches the intervals of the fit", {
   expect_equal(.x$widthRatio, rep(1, 4))
 
   .y <- ciCompare(.ciFit, level = 0.9, which = "tcl", backTransform = FALSE)
-  expect_equal(.y$upper - .y$estimate, qnorm(0.95) * .p[["SE"]][2], tolerance = 1e-4)
+  expect_equal(.y$upper - .y$estimate, qnorm(0.95) * unname(.p[["SE"]][2]), tolerance = 1e-4)
   expect_equal(.y$asymmetry, 1)
 })
 
@@ -103,6 +103,8 @@ test_that("profiles are compared", {
   expect_equal(.x$bias, 0)
   # another level than asked, and only one bound
   expect_warning(.y <- ciCompare(.ciFit, .prof[1:2, ], level = 0.9, which = "tcl"), "level of 0.95")
+  expect_equal(nrow(.y), 2)
+  expect_equal(.y$lower[2], exp(0.8))
   expect_true(is.na(.y$upper[2]))
   expect_error(ciCompare(.ciFit, .prof[1, 1:3]), "no confidence bounds")
 })
@@ -129,6 +131,42 @@ test_that("bounded and fixed parameters are handled", {
   .x <- ciCompare(.fit)
   expect_false("tv" %in% .x$parameter)
   expect_equal(.x$estimate[.x$parameter == "tcl"], rxode2::expit(.fit$theta[["tcl"]], 0.1, 9))
+})
+
+test_that("own back-transformations are used", {
+  # not vectorized, decreasing, and not in the global environment
+  inv <- function(x) if (x > 0) 1 / x else NA_real_
+  .f <- .ciModel |>
+    rxode2::ini(tcl = backTransform("inv")) |>
+    .ciQuiet()
+  .fit <- .ciQuiet(nlmixr2est::nlmixr2(.f, nlmixr2data::theo_sd, "focei", control = list(print = 0)))
+  .est <- .fit$theta[["tcl"]]
+  .s <- cbind(tcl = .est + c(-0.1, 0, 0.1))
+  .x <- ciCompare(
+    .fit,
+    samples = .s,
+    low = data.frame(lower = .est - 0.1, upper = NA, row.names = "tcl"),
+    which = "tcl"
+  )
+  expect_equal(.x$estimate[1], 1 / .est)
+  expect_true(all(.x$lower[1:2] < 1 / .est & .x$upper[1:2] > 1 / .est))
+  expect_true(is.na(.x$lower[3]))
+  expect_equal(.x$upper[3], 1 / (.est - 0.1))
+  rm(inv)
+  expect_warning(ciCompare(.fit, which = "tcl"), "not found")
+})
+
+test_that("mixture proportions have the interval of the fit", {
+  .cov <- matrix(0.02, 1, 1, dimnames = list("p1", "p1"))
+  .x <- loadNamespace("nlmixr2extra")$.ciWald(c(p1 = 0.9), .cov, 0.95, list(p1 = identity), "p1")
+  .half <- qnorm(0.975) * sqrt(0.02) / 0.09
+  expect_equal(c(.x$lower, .x$upper), plogis(qlogis(0.9) + c(-1, 1) * .half))
+})
+
+test_that("a method without intervals gives a warning", {
+  .none <- data.frame(lower = NA_real_, upper = NA_real_, row.names = "tcl")
+  expect_warning(.x <- ciCompare(.ciFit, none = .none), "'none' has no intervals")
+  expect_equal(nrow(.x), 4)
 })
 
 test_that("print() and plot() work", {

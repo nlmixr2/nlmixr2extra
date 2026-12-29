@@ -65,7 +65,8 @@ The first method is the covariance that is active in the fit
 (\code{fit$covMethod}), which gives the usual symmetric (Wald) intervals.  Each
 argument in \code{...} adds one more method:
 \itemize{
-\item \code{"bootstrap"}: the percentile intervals of \code{\link[=bootstrapFit]{bootstrapFit()}} for this fit
+\item \code{"bootstrap"}: the intervals of \code{\link[=bootstrapFit]{bootstrapFit()}} for this fit, which are
+percentile intervals unless it was run with \code{stdErrType = "sd"}
 \item the name of another covariance of the fit, like \code{"boot200"} or \code{"r,s"}:
 the Wald intervals with that covariance.  They are the names of
 \code{fit$covList}; the fit is not changed.

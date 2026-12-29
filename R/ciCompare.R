@@ -8,7 +8,8 @@
 #' (`fit$covMethod`), which gives the usual symmetric (Wald) intervals.  Each
 #' argument in `...` adds one more method:
 #'
-#' - `"bootstrap"`: the percentile intervals of [bootstrapFit()] for this fit
+#' - `"bootstrap"`: the intervals of [bootstrapFit()] for this fit, which are
+#'   percentile intervals unless it was run with `stdErrType = "sd"`
 #'
 #' - the name of another covariance of the fit, like `"boot200"` or `"r,s"`:
 #'   the Wald intervals with that covariance.  They are the names of
@@ -117,7 +118,7 @@ ciCompare <- function(fit, ..., level = 0.95, which = NULL, backTransform = TRUE
   }
   checkmate::assertSubset(which, names(.est), empty.ok = FALSE)
   .est <- .est[which]
-  .trans <- .ciTransform(fit, which, backTransform)
+  .trans <- .ciTransform(fit, which, backTransform, parent.frame())
 
   .items <- list(...)
   .lab <- .ciLabels(.items)
@@ -135,6 +136,9 @@ ciCompare <- function(fit, ..., level = 0.95, which = NULL, backTransform = TRUE
   .ret <- lapply(seq_along(.items), function(i) {
     .cur <- ciLimits(.items[[i]], fit = fit, level = level, transform = .trans)
     .cur <- .cur[match(which, .cur$parameter), c("estimate", "lower", "upper")]
+    if (all(is.na(.cur$lower) & is.na(.cur$upper))) {
+      warning("'", .lab[i], "' has no intervals for these parameters", call. = FALSE)
+    }
     data.frame(parameter = which, method = .lab[i], .cur, row.names = NULL)
   })
   .ref <- .ciApply(.trans, .est)
@@ -194,7 +198,7 @@ ciLimits.nlmixr2FitCore <- function(x, fit, level, transform, ...) {
   if (!.ciHasCov(x)) {
     stop("a fit to compare has no covariance", call. = FALSE)
   }
-  .ciWald(.ciEstimates(x), x$cov, level, transform)
+  .ciWald(.ciEstimates(x), x$cov, level, transform, x$ui$mixProbs)
 }
 
 #' @export
@@ -213,7 +217,7 @@ ciLimits.character <- function(x, fit, level, transform, ...) {
       call. = FALSE
     )
   }
-  .ciWald(.ciEstimates(fit), .cov, level, transform)
+  .ciWald(.ciEstimates(fit), .cov, level, transform, fit$ui$mixProbs)
 }
 
 #' @export
@@ -248,7 +252,7 @@ ciLimits.matrix <- function(x, fit, level, transform, ...) {
   do.call(
     rbind,
     lapply(.par, function(n) {
-      .v <- transform[[n]](x[, n])
+      .v <- .ciApply(rep(transform[n], nrow(x)), x[, n])
       .q <- unname(stats::quantile(.v, .p, na.rm = TRUE))
       data.frame(parameter = n, estimate = mean(.v, na.rm = TRUE), lower = .q[1], upper = .q[2])
     })
@@ -264,12 +268,14 @@ ciLimits.matrix <- function(x, fit, level, transform, ...) {
   .t <- function(x) .ciApply(transform[parameter], x)
   .low <- .t(lower)
   .up <- .t(upper)
+  # a decreasing transformation swaps the bounds, also when one is not known
+  .h <- pmax(abs(estimate) * 1e-4, 1e-6)
+  .swap <- which(.t(estimate + .h) < .t(estimate - .h))
   data.frame(
     parameter = parameter,
     estimate = .t(estimate),
-    # a decreasing transformation swaps them
-    lower = pmin(.low, .up),
-    upper = pmax(.low, .up),
+    lower = replace(.low, .swap, .up[.swap]),
+    upper = replace(.up, .swap, .low[.swap]),
     row.names = NULL
   )
 }
@@ -279,15 +285,23 @@ ciLimits.matrix <- function(x, fit, level, transform, ...) {
 #' @param cov covariance matrix
 #' @param level confidence level
 #' @param transform named list of functions
+#' @param mix names of the mixture proportions, which have an interval on the
+#'   logit scale, like in the table of the fit
 #' @return data frame for `ciLimits()`
 #' @noRd
-.ciWald <- function(est, cov, level, transform) {
+.ciWald <- function(est, cov, level, transform, mix = NULL) {
   .par <- Reduce(intersect, list(names(transform), names(est), colnames(cov)))
   .d <- diag(as.matrix(cov))[match(.par, colnames(cov))]
   .d[.d < 0] <- NA_real_
   .half <- stats::qnorm(1 - (1 - level) / 2) * sqrt(unname(.d))
   .e <- unname(est[.par])
-  .ciFrame(.par, .e, .e - .half, .e + .half, transform)
+  .low <- .e - .half
+  .up <- .e + .half
+  .w <- which(.par %in% mix & .e > 0 & .e < 1)
+  .j <- .half[.w] / (.e[.w] * (1 - .e[.w]))
+  .low[.w] <- stats::plogis(stats::qlogis(.e[.w]) - .j)
+  .up[.w] <- stats::plogis(stats::qlogis(.e[.w]) + .j)
+  .ciFrame(.par, .e, .low, .up, transform)
 }
 
 #' Intervals of `profile()` or `runLLP()`
@@ -393,9 +407,10 @@ ciLimits.matrix <- function(x, fit, level, transform, ...) {
 #' @param fit nlmixr2 fit
 #' @param which names of the parameters
 #' @param backTransform `FALSE` to leave them as they are
+#' @param envir where to look for a `backTransform()` function of the model
 #' @return named list of functions
 #' @noRd
-.ciTransform <- function(fit, which, backTransform) {
+.ciTransform <- function(fit, which, backTransform, envir) {
   .cur <- fit$ui$muRefCurEval
   .ini <- fit$ui$iniDf
   .ret <- lapply(which, function(n) {
@@ -404,7 +419,12 @@ ciLimits.matrix <- function(x, fit, level, transform, ...) {
     }
     .f <- .ini$backTransform[match(n, .ini$name)]
     if (length(.f) == 1L && !is.na(.f)) {
-      return(match.fun(.f))
+      .fun <- get0(.f, envir = envir, mode = "function")
+      if (is.null(.fun)) {
+        warning("'", n, "' is not back-transformed, since '", .f, "()' was not found", call. = FALSE)
+        .fun <- identity
+      }
+      return(.fun)
     }
     .w <- match(n, .cur$parameter)
     .low <- if (is.na(.w) || is.na(.cur$low[.w])) 0 else .cur$low[.w]
