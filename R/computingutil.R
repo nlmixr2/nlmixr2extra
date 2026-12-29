@@ -318,8 +318,9 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #' @param pvalues a vector of pvalues indicating the probability of
 #'   each subject to get selected; default value is `NULL` implying
 #'   that probability of each subject is the same
-#' @param restart A boolean to try to restart an interrupted or
-#'   incomplete boostrap.  By default this is `FALSE`
+#' @param restart A boolean to discard the saved bootstrap and start again.
+#'   By default this is `FALSE`, which resumes an interrupted or incomplete
+#'   bootstrap
 #' @param fitName is the fit name that is used for the name of the
 #'   boostrap files.  By default it is the fit provided though it
 #'   could be something else.
@@ -334,6 +335,39 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #' - `modelList` this returns the model list (which abbreviates the
 #'    parameters and messages) used for the bootstrap summary
 #'    statistics.
+#'
+#' @param parallel Integer; number of `mirai` daemons (worker processes) that
+#'   fit the resamples.  With `0` (the default) or `1` they are fitted one after
+#'   another in this session.  See the "Parallel estimation" section.
+#'
+#' @section Parallel estimation:
+#'
+#' With `parallel` above 1, every daemon fits one resample at a time, and the
+#' threads of `rxode2::getRxThreads()` are divided over the daemons.  A daemon
+#' starts its next fit while this session saves the last one.  Each daemon first
+#' needs a few seconds to start and to load the model, so this does not help with
+#' few resamples of a model that is fitted quickly.
+#'
+#' As in `rxode2`, `mirai` daemons that are already running are used as they are
+#' and left running, also when there are more or fewer than `parallel`.  They can
+#' be on another computer.  Otherwise they are started for this call, which takes
+#' a few seconds, and stopped at the end.
+#'
+#' The resamples are drawn in this session before they are fitted, so they do not
+#' depend on `parallel`.  A fit that fails in a daemon is tried again in this
+#' session, since a daemon does not have everything that was defined here, like
+#' the R functions that a model uses.  Daemons that you start yourself need the same
+#' versions of the packages, and the library paths of this session
+#' (`mirai::everywhere(.libPaths(p), p = .libPaths())`).
+#'
+#' @section Resuming and failed fits:
+#'
+#' Every resample and its fit are saved in a directory in the working
+#' directory.  A later call with the same fit only fits the resamples that are
+#' missing, whether the earlier one was interrupted or had a smaller `nboot`.
+#'
+#' A fit that fails is saved as `NA` and is left out of the summary, with a
+#' warning.
 #'
 #' @author Vipul Mann, Matthew Fidler
 #' @return Nothing, called for the side effects; The original fit is
@@ -397,7 +431,8 @@ bootstrapFit <- function(
   restart = FALSE,
   plotHist = FALSE,
   fitName = as.character(substitute(fit)),
-  returnType = c("model", "fitList", "modelList")
+  returnType = c("model", "fitList", "modelList"),
+  parallel = 0L
 ) {
   ## event bus: internal fits are silent; one event on exit (see rxEvents.R)
   force(fit)
@@ -407,6 +442,7 @@ bootstrapFit <- function(
   on.exit(.extraEventExit(returnValue(), .evFit, .evCall, "bootstrap", "bootstrapFit"), add = TRUE)
   stdErrType <- match.arg(stdErrType)
   returnType <- match.arg(returnType)
+  checkmate::assertIntegerish(parallel, lower = 0, len = 1, any.missing = FALSE)
   checkmate::assertNumeric(ci, lower = 0, upper = 1, len = 1, any.missing = FALSE, null.ok = FALSE)
 
   if (missing(stratVar)) {
@@ -433,7 +469,9 @@ bootstrapFit <- function(
         stratVar = stratVar,
         pvalues = pvalues,
         restart = restart,
-        fitName = fitName
+        fitName = fitName,
+        parallel = parallel,
+        fits = returnType == "fitList"
       ) # multiple models
 
     modelsList <- resBootstrap[[1]]
@@ -446,7 +484,9 @@ bootstrapFit <- function(
         nSampIndiv = nSampIndiv,
         pvalues = pvalues,
         restart = restart,
-        fitName = fitName
+        fitName = fitName,
+        parallel = parallel,
+        fits = returnType == "fitList"
       ) # multiple models
     modelsList <- resBootstrap[[1]]
     fitList <- resBootstrap[[2]]
@@ -539,30 +579,34 @@ bootstrapFit <- function(
 
     deltOBJFloaded <- NULL
     deltOBJF <- NULL
-    rxode2::rxProgress(length(fitList))
+    rxode2::rxProgress(length(modelsList))
     cli::cli_h1("Loading/Calculating \u0394 Objective function")
-    nlmixr2est::setOfv(fit, "focei") # Make sure we are using focei objective function
-    deltOBJF <- lapply(seq_along(fitList), function(i) {
+    # The bootstrap estimates need the same type of objective function as the fit.
+    # Other methods, like saem, can have a type before they have the value.
+    if (!identical(fit$est, "foce")) {
+      nlmixr2est::setOfv(fit, "focei")
+    }
+    .objf <- fit$objf
+    .ofvType <- tolower(fit$ofvType)
+    deltOBJF <- lapply(seq_along(modelsList), function(i) {
       x <- readRDS(file.path(output_dir, paste0("fitEnsemble_", i, ".rds")))
+      if (.bootFailed(x)) {
+        return(NA_real_)
+      }
       .path <- file.path(output_dir, paste0("posthoc_", i, ".rds"))
-      if (file.exists(.path)) {
-        xPosthoc <- readRDS(.path)
+      xPosthoc <- if (file.exists(.path)) readRDS(.path)
+      # one saved by an earlier version can have another objective function
+      if (!is.null(xPosthoc) && identical(tolower(xPosthoc$ofvType), .ofvType)) {
         rxode2::rxTick()
       } else {
         rxode2::rxProgressStop()
         ## rxode2::rxProgressAbort("Starting to posthoc estimates")
-        ## Don't calculate the tables
         .msg <- paste0(gettext("Running bootstrap estimates on original data for model index: "), i)
         cli::cli_h1(.msg)
-        xPosthoc <- nlmixr2(
-          x,
-          data = origData,
-          est = "posthoc",
-          control = list(calcTables = FALSE, print = 1, compress = FALSE)
-        )
-        saveRDS(xPosthoc, .path)
+        xPosthoc <- .bootPosthoc(x, origData, .ofvType)
+        .bootSave(xPosthoc, .path)
       }
-      xPosthoc$objf - fit$objf
+      xPosthoc$objf - .objf
     })
     rxode2::rxProgressStop()
 
@@ -570,52 +614,56 @@ bootstrapFit <- function(
 
     .deltaN <- length(.deltaO)
 
-    .df <- length(fit$ini$est)
+    if (.deltaN < 2L) {
+      warning("at least 2 bootstrap fits need to work for the plot of the objective function", call. = FALSE)
+    } else {
+      .df <- length(fit$ini$est)
 
-    .chisq <- rbind(
-      data.frame(
-        deltaofv = qchisq(seq(0, 0.99, 0.01), df = .df),
-        quantiles = seq(0, 0.99, 0.01),
-        Distribution = 1L,
-        stringsAsFactors = FALSE
-      ),
-      data.frame(
-        deltaofv = .deltaO,
-        quantiles = seq(.deltaN) / .deltaN,
-        Distribution = 2L,
-        stringsAsFactors = FALSE
+      .chisq <- rbind(
+        data.frame(
+          deltaofv = qchisq(seq(0, 0.99, 0.01), df = .df),
+          quantiles = seq(0, 0.99, 0.01),
+          Distribution = 1L,
+          stringsAsFactors = FALSE
+        ),
+        data.frame(
+          deltaofv = .deltaO,
+          quantiles = seq(.deltaN) / .deltaN,
+          Distribution = 2L,
+          stringsAsFactors = FALSE
+        )
       )
-    )
 
-    .fdelta <- approxfun(seq(.deltaN) / .deltaN, .deltaO)
+      .fdelta <- approxfun(seq(.deltaN) / .deltaN, .deltaO)
 
-    .df2 <- round(mean(.deltaO, na.rm = TRUE))
+      .df2 <- round(mean(.deltaO, na.rm = TRUE))
 
-    .dfD <- data.frame(
-      label = paste(c("df\u2248", "df="), c(.df2, .df)),
-      Distribution = c(2L, 1L),
-      quantiles = 0.7,
-      deltaofv = c(.fdelta(0.7), qchisq(0.7, df = .df))
-    )
+      .dfD <- data.frame(
+        label = paste(c("df\u2248", "df="), c(.df2, .df)),
+        Distribution = c(2L, 1L),
+        quantiles = 0.7,
+        deltaofv = c(.fdelta(0.7), qchisq(0.7, df = .df))
+      )
 
-    .dfD$Distribution <- factor(
-      .dfD$Distribution,
-      c(1L, 2L),
-      c("Reference distribution", "\u0394 objective function")
-    )
+      .dfD$Distribution <- factor(
+        .dfD$Distribution,
+        c(1L, 2L),
+        c("Reference distribution", "\u0394 objective function")
+      )
 
-    .chisq$Distribution <- factor(
-      .chisq$Distribution,
-      c(1L, 2L),
-      c("Reference distribution", "\u0394 objective function")
-    )
-    .dataList <- list(
-      dfD = .dfD,
-      chisq = .chisq,
-      deltaN = .deltaN,
-      df2 = .df2
-    )
-    assign(".bootPlotData", .dataList, envir = fit$env)
+      .chisq$Distribution <- factor(
+        .chisq$Distribution,
+        c(1L, 2L),
+        c("Reference distribution", "\u0394 objective function")
+      )
+      .dataList <- list(
+        dfD = .dfD,
+        chisq = .chisq,
+        deltaN = .deltaN,
+        df2 = .df2
+      )
+      assign(".bootPlotData", .dataList, envir = fit$env)
+    }
   }
   ## Update covariance estimate
   .nm <- names(fit$theta)[!fit$foceiSkipCov[seq_along(fit$theta)]]
@@ -814,7 +862,11 @@ sampling <- function(data, nsamp = NULL, uid_colname, pvalues = NULL, performStr
 #'   default value is NULL implying that probability of each subject is the same
 #' @param restart a boolean that indicates if a previous session has to be restarted; default value is FALSE
 #'
-#' @return a list of lists containing the different attributed of the fit object for each of the bootstrapped models
+#' @param parallel number of `mirai` daemons
+#' @param fits should the full fits be read and returned?
+#'
+#' @return a list with the summaries and the fits of the bootstrapped models, both in the order of the resamples; a
+#'   failed fit is `NA` in both
 #' @author Vipul Mann, Matthew Fidler
 #' @examples
 #' modelBootstrap(fit)
@@ -828,7 +880,9 @@ modelBootstrap <- function(
   stratVar,
   pvalues = NULL,
   restart = FALSE,
-  fitName = "fit"
+  fitName = "fit",
+  parallel = 0L,
+  fits = TRUE
 ) {
   nlmixr2est::assertNlmixrFit(fit)
   if (missing(stratVar)) {
@@ -868,8 +922,6 @@ modelBootstrap <- function(
   ui <- fit$finalUiEnv
   fitMeth <- getFitMethod(fit)
 
-  bootData <- vector(mode = "list", length = nboot)
-
   if (is.null(fit$bootstrapMd5)) {
     bootstrapMd5 <- fit$md5
     assign("bootstrapMd5", bootstrapMd5, envir = fit$env)
@@ -885,227 +937,282 @@ modelBootstrap <- function(
     dir.create(output_dir) # create a fresh directory
   }
 
-  fnameBootDataPattern <-
-    paste0("boot_data_", "[0-9]+", ".rds", sep = "")
-  fileExists <-
-    list.files(paste0("./", output_dir), pattern = fnameBootDataPattern)
+  # Everything is matched by the number of the resample.  A parallel run that is
+  # interrupted can leave gaps, and list.files() has 10 before 2.
+  .idx <- seq_len(nboot)
+  .dataFile <- .bootFile(output_dir, "boot_data", .idx)
+  .modelFile <- .bootFile(output_dir, "modelsEnsemble", .idx)
+  .fitFile <- .bootFile(output_dir, "fitEnsemble", .idx)
 
-  if (length(fileExists) == 0) {
-    restart <- TRUE
+  .new <- which(!file.exists(.dataFile))
+  if (length(.new) < nboot) {
+    cli::cli_alert_success("resuming bootstrap data sampling using data at {paste0('./', output_dir)}")
   }
-
-  if (!restart) {
-    # read saved bootData from boot_data files on disk
-    if (length(fileExists) > 0) {
-      cli::cli_alert_success("resuming bootstrap data sampling using data at {paste0('./', output_dir)}")
-
-      bootData <- lapply(fileExists, function(x) {
-        readRDS(paste0("./", output_dir, "/", x, sep = ""))
-      })
-
-      startCtr <- length(bootData) + 1
-    } else {
-      cli::cli_alert_danger(
-        cli::col_red(
-          "need the data files at {.file {paste0(getwd(), '/', output_dir)}} to resume"
-        )
-      )
-      stop("aborting...resume file missing", call. = FALSE)
-    }
-  } else {
-    startCtr <- 1
-  }
-
-  # Generate additional samples (if nboot>startCtr)
-  if (nboot >= startCtr) {
-    for (mod_idx in startCtr:nboot) {
-      bootData[[mod_idx]] <- sampling(
+  for (.i in .new) {
+    .bootSave(
+      sampling(
         data,
         nsamp = nSampIndiv,
         uid_colname = uidCol,
         pvalues = pvalues,
         performStrat = performStrat,
         stratVar = stratVar
-      )
-
-      # save bootData in curr directory: read the file using readRDS()
-      attr(bootData, "randomSeed") <- .Random.seed
-      saveRDS(
-        bootData[[mod_idx]],
-        file = paste0(
-          "./",
-          output_dir,
-          "/boot_data_",
-          mod_idx,
-          ".rds"
-        )
-      )
-    }
+      ),
+      .dataFile[.i]
+    )
   }
+  # a fit of a resample that was drawn again is not the fit of this resample
+  unlink(c(.modelFile[.new], .fitFile[.new], .bootFile(output_dir, "posthoc", .new)))
 
-  # check if number of samples in stored file is the same as the required number of samples
-  fileExists <-
-    list.files(paste0("./", output_dir), pattern = fnameBootDataPattern)
-  bootData <- lapply(fileExists, function(x) {
-    readRDS(paste0("./", output_dir, "/", x, sep = ""))
-  })
-
-  currBootData <- length(bootData)
-
-  # Fitting models to bootData now
-  .env <- environment()
-  fnameModelsEnsemblePattern <-
-    paste0("modelsEnsemble_", "[0-9]+", ".rds", sep = "")
-  modFileExists <-
-    list.files(paste0("./", output_dir), pattern = fnameModelsEnsemblePattern)
-
-  fnameFitEnsemblePattern <-
-    paste0("fitEnsemble_", "[0-9]+", ".rds", sep = "")
-  fitFileExists <- list.files(paste0("./", output_dir), pattern = fnameFitEnsemblePattern)
-
-  if (!restart) {
-    if (
-      length(modFileExists) > 0 &&
-        (length(fileExists) > 0)
-    ) {
-      # read bootData and modelsEnsemble files from disk
-      cli::cli_alert_success(
-        "resuming bootstrap model fitting using data and models stored at {paste0(getwd(), '/', output_dir)}"
-      )
-
-      bootData <- lapply(fileExists, function(x) {
-        readRDS(paste0("./", output_dir, "/", x, sep = ""))
-      })
-      modelsEnsembleLoaded <- lapply(modFileExists, function(x) {
-        readRDS(paste0("./", output_dir, "/", x, sep = ""))
-      })
-
-      fitEnsembleLoaded <- lapply(fitFileExists, function(x) {
-        readRDS(paste0("./", output_dir, "/", x, sep = ""))
-      })
-
-      .env$mod_idx <- length(modelsEnsembleLoaded) + 1
-
-      currNumModels <- .env$mod_idx - 1
-
-      if (currNumModels > nboot) {
-        mod_idx_m1 <- .env$mod_idx - 1
-        cli::cli_alert_danger(
-          cli::col_red(
-            paste0(
-              "the model file already has {mod_idx_m1} models when max models is {nboot}; ",
-              "using only the first {nboot} model(s)"
-            )
-          )
-        )
-        return(list(modelsEnsembleLoaded[1:nboot], fitEnsembleLoaded[1:nboot]))
-
-        # return(modelsEnsembleLoaded[1:nboot])
-      } else if (currNumModels == nboot) {
-        mod_idx_m1 <- .env$mod_idx - 1
-        cli::col_red(
-          paste0(
-            "the model file already has {mod_idx_m1} models when max models is {nboot}; ",
-            "loading from {nboot} models already saved on disk"
-          )
-        )
-        return(list(modelsEnsembleLoaded, fitEnsembleLoaded))
-
-        # return(modelsEnsembleLoaded)
-      } else if (currNumModels < nboot) {
-        cli::col_red("estimating the additional models ... ")
-      }
-    } else {
-      cli::cli_alert_danger(
-        cli::col_red(
-          "need both the data and the model files at: {paste0(getwd(), '/', output_dir)} to resume"
-        )
-      )
-      stop(
-        "aborting...data and model files missing at: {paste0(getwd(), '/', output_dir)}",
-        call. = FALSE
-      )
-    }
-  } else {
-    .env$mod_idx <- 1
+  .todo <- which(!(file.exists(.modelFile) & file.exists(.fitFile)))
+  if (length(.todo) < nboot) {
+    cli::cli_alert_success(
+      "resuming bootstrap model fitting: {nboot - length(.todo)} of {nboot} models are already saved"
+    )
   }
 
   # get control settings for the 'fit' object and save computation effort by not computing the tables
-  .ctl <- setQuietFastControl(fit$control)
+  .ctl <- .bootDropSource(setQuietFastControl(fit$control))
+  ui <- .bootDropSourceUi(ui)
 
-  modelsEnsemble <-
-    lapply(bootData[.env$mod_idx:nboot], function(boot_data) {
-      modIdx <- .env$mod_idx
-      cli::cli_h1(paste0("Running nlmixr2 for model index: ", modIdx))
-
-      fit <- tryCatch(
-        {
-          fit <- suppressWarnings(nlmixr2(ui, boot_data, est = fitMeth, control = .ctl))
-
-          .env$multipleFits <- list(
-            # objf = fit$OBJF,
-            # aic = fit$AIC,
-            omega = fit$omega,
-            parFixedDf = fit$parFixedDf[, c("Estimate", "Back-transformed")],
-            message = fit$message,
-            warnings = fit$warnings
-          )
-
-          fit # to return 'fit'
-        },
-        error = function(error_message) {
-          message("error fitting the model")
-          message(error_message)
-          message("storing the models as NA ...")
-          NA # return NA otherwise (instead of NULL)
-        }
-      )
-
-      saveRDS(
-        .env$multipleFits,
-        file = paste0(
-          "./",
-          output_dir,
-          "/modelsEnsemble_",
-          .env$mod_idx,
-          ".rds"
-        )
-      )
-
-      saveRDS(
-        fit,
-        file = paste0(
-          "./",
-          output_dir,
-          "/fitEnsemble_",
-          .env$mod_idx,
-          ".rds"
-        )
-      )
-
-      assign("mod_idx", .env$mod_idx + 1, .env)
-    })
-
-  fitEnsemble <- NULL
-
-  if (!restart) {
-    modelsEnsemble <- c(modelsEnsembleLoaded, modelsEnsemble)
-    fitEnsemble <- c(fitEnsembleLoaded, fitEnsemble)
+  .save <- function(i, res) {
+    # the fit first, so that a saved summary always has its fit
+    .bootSave(res$fit, .fitFile[i])
+    .bootSave(res$model, .modelFile[i])
+  }
+  if (parallel > 1L && length(.todo) > 1L) {
+    .todo <- .bootFitParallel(.todo, .dataFile, ui, fitMeth, .ctl, parallel, .save)
+  }
+  for (.i in .todo) {
+    cli::cli_h1(paste0("Running nlmixr2 for model index: ", .i))
+    .res <- .bootFitOne(ui, readRDS(.dataFile[.i]), fitMeth, .ctl)
+    if (!is.null(.res$error)) {
+      message("error fitting the model")
+      message(.res$error)
+      message("storing the models as NA ...")
+    }
+    .save(.i, .res)
   }
 
-  modFileExists <-
-    list.files(paste0("./", output_dir), pattern = fnameModelsEnsemblePattern)
+  .missing <- which(!(file.exists(.modelFile) & file.exists(.fitFile)))
+  if (length(.missing) > 0L) {
+    stop(
+      length(.missing),
+      " of the bootstrap fits stopped before they finished, for example because of too little memory; ",
+      "call the function again to run only these, with a lower 'parallel' if needed",
+      call. = FALSE
+    )
+  }
 
-  modelsEnsemble <- lapply(modFileExists, function(x) {
-    readRDS(paste0("./", output_dir, "/", x, sep = ""))
-  })
-
-  fitFileExists <- list.files(paste0("./", output_dir), pattern = fnameFitEnsemblePattern)
-  fitEnsemble <- lapply(fitFileExists, function(x) {
-    readRDS(paste0("./", output_dir, "/", x, sep = ""))
-  })
-
+  modelsEnsemble <- lapply(.modelFile, readRDS)
+  # A failed fit could be saved with the summary of the fit before it.  A fit is
+  # large (tens of MB in memory), so only the files that can be an NA are read.
+  .small <- which(file.size(.fitFile) < 1000)
+  .small <- .small[vapply(.fitFile[.small], function(f) .bootFailed(readRDS(f)), logical(1))]
+  modelsEnsemble[.small] <- list(NA)
+  fitEnsemble <- if (fits) lapply(.fitFile, readRDS)
   list(modelsEnsemble, fitEnsemble)
+}
+
+#' File names of the saved bootstrap
+#' @param dir directory of the saved bootstrap
+#' @param what "boot_data", "modelsEnsemble" or "fitEnsemble"
+#' @param i number of the resample
+#' @return path
+#' @noRd
+.bootFile <- function(dir, what, i) {
+  file.path(dir, paste0(what, "_", i, ".rds"))
+}
+
+#' Save a file so that it is either complete or absent
+#' @param object object to save, or the content of an RDS file as raw bytes
+#' @param file file name
+#' @return nothing, called for the side effect
+#' @noRd
+.bootSave <- function(object, file) {
+  .tmp <- paste0(file, ".tmp")
+  if (is.raw(object)) {
+    writeBin(object, .tmp)
+  } else {
+    saveRDS(object, file = .tmp)
+  }
+  file.rename(.tmp, file)
+  invisible()
+}
+
+#' Did this bootstrap fit (or its summary) fail?
+#' @param x fit or summary of a fit
+#' @return `TRUE` for the `NA` that is saved for a failed fit
+#' @noRd
+.bootFailed <- function(x) {
+  is.atomic(x) && length(x) <= 1L
+}
+
+#' Evaluate the estimates of a fit on other data
+#' @param fit fit with the estimates
+#' @param data data
+#' @param ofvType type of the objective function, "foce" or "focei"
+#' @return posthoc fit without the tables
+#' @noRd
+.bootPosthoc <- function(fit, data, ofvType) {
+  nlmixr2(
+    fit,
+    data = data,
+    est = "posthoc",
+    control = nlmixr2est::posthocControl(
+      calcTables = FALSE,
+      print = 0,
+      compress = FALSE,
+      # without this, posthoc uses the FOCE objective function
+      interaction = ofvType == "focei"
+    )
+  )
+}
+
+#' Drop the source text of the functions in a list
+#'
+#' With packages that are installed with their source text, like by 'renv' from
+#' GitHub, one function of nlmixr2est carries the text of the whole package: tens
+#' of MB in every fit that is saved or sent to a daemon.
+#' @param x list, like a control
+#' @return `x` with the same functions
+#' @noRd
+.bootDropSource <- function(x) {
+  for (.n in names(x)) {
+    if (is.function(x[[.n]]) && !is.primitive(x[[.n]]) && !is.null(attr(x[[.n]], "srcref"))) {
+      x[[.n]] <- utils::removeSource(x[[.n]])
+    }
+  }
+  x
+}
+
+#' Drop the source text of the control that is saved in a model
+#' @param ui model
+#' @return a copy of the model, or `ui` itself when it has no control
+#' @noRd
+.bootDropSourceUi <- function(ui) {
+  .env <- rxode2::rxUiDecompress(ui)
+  if (!is.environment(.env) || !is.list(.env$control)) {
+    return(ui)
+  }
+  .ret <- list2env(as.list.environment(.env, all.names = TRUE), parent = parent.env(.env))
+  attributes(.ret) <- attributes(.env)
+  .ret$control <- .bootDropSource(.ret$control)
+  .ret
+}
+
+#' Fit one resample
+#'
+#' This is also run in the `mirai` daemons, which could have another version of
+#' this package, so it cannot use other functions of this package.
+#' @param ui model
+#' @param data resampled data
+#' @param est estimation method
+#' @param control control for the estimation method
+#' @param threads number of threads to use, `NULL` to leave it as it is
+#' @return list with `fit` (the content of an RDS file with the fit, since
+#'   compressing a fit can take longer than fitting it), `model` (its summary) and
+#'   `error`; the first two are `NA` when there is an error
+#' @noRd
+.bootFitOne <- function(ui, data, est, control, threads = NULL) {
+  if (!is.null(threads)) {
+    .old <- rxode2::getRxThreads()
+    rxode2::setRxThreads(threads)
+    on.exit(rxode2::setRxThreads(.old))
+  }
+  tryCatch(
+    {
+      .fit <- suppressWarnings(nlmixr2est::nlmixr2(ui, data, est = est, control = control))
+      .file <- tempfile(fileext = ".rds")
+      on.exit(unlink(.file), add = TRUE)
+      saveRDS(.fit, .file)
+      list(
+        fit = readBin(.file, "raw", file.size(.file)),
+        model = list(
+          omega = .fit$omega,
+          parFixedDf = .fit$parFixedDf[, c("Estimate", "Back-transformed")],
+          message = .fit$message,
+          warnings = .fit$warnings
+        )
+      )
+    },
+    error = function(e) {
+      list(fit = NA, model = NA, error = conditionMessage(e))
+    }
+  )
+}
+
+#' Fit resamples in mirai daemons
+#'
+#' @param todo numbers of the resamples to fit
+#' @param dataFile file names of all the resamples
+#' @param ui,est,control model, estimation method and its control
+#' @param parallel number of daemons to start when there are none
+#' @param save function with the number of the resample and its result; it is
+#'   called in this session as soon as a fit is ready
+#' @return numbers of the resamples that failed, to try again in this session.
+#'   Those that were lost with their daemon are not included.
+#' @noRd
+.bootFitParallel <- function(todo, dataFile, ui, est, control, parallel, save) {
+  .own <- !mirai::daemons_set()
+  nDaemons <- sum(mirai::status()$connections)
+  if (.own) {
+    nDaemons <- min(parallel, length(todo))
+    mirai::daemons(nDaemons)
+    # new R sessions do not have the library paths of this session
+    .lib <- mirai::everywhere(.libPaths(.paths), .args = list(.paths = .libPaths()), .min = nDaemons)[]
+    if (any(vapply(.lib, inherits, logical(1), what = "errorValue"))) {
+      warning("could not set the library paths of the mirai daemons", call. = FALSE)
+    }
+    on.exit(mirai::daemons(0), add = TRUE)
+  }
+  cli::cli_h1("Running nlmixr2 for {length(todo)} models with {nDaemons} daemon{?s}")
+  .args <- list(
+    .f = .bootFitOne,
+    .ui = ui,
+    .est = est,
+    .control = control,
+    .threads = max(1L, as.integer(rxode2::getRxThreads() %/% max(1L, nDaemons)))
+  )
+  .tasks <- lapply(todo, function(.i) {
+    mirai::mirai(
+      .f(.ui, .data, .est, .control, .threads),
+      .args = c(.args, list(.data = readRDS(dataFile[.i])))
+    )
+  })
+  # when interrupted, with daemons that keep running
+  on.exit(lapply(.tasks[.open], mirai::stop_mirai), add = TRUE, after = FALSE)
+  .open <- seq_along(todo)
+  .failed <- integer(0)
+  while (length(.open) > 0L) {
+    .ready <- .open[!vapply(.tasks[.open], mirai::unresolved, logical(1))]
+    if (length(.ready) == 0L) {
+      # all of them died, and nothing starts them again
+      if (.own && sum(mirai::status()$connections) == 0L) {
+        # a result could have arrived just before
+        if (!any(!vapply(.tasks[.open], mirai::unresolved, logical(1)))) {
+          break
+        }
+        next
+      }
+      Sys.sleep(0.05)
+      next
+    }
+    for (.j in .ready) {
+      .res <- .tasks[[.j]]$data
+      .tasks[.j] <- list(NULL)
+      .open <- setdiff(.open, .j)
+      if (is.list(.res) && is.null(.res$error)) {
+        save(todo[.j], .res)
+        cli::cli_alert_success("model index {todo[.j]} ({length(todo) - length(.open)}/{length(todo)})")
+      } else if (is.list(.res) || inherits(.res, "miraiError")) {
+        .failed <- c(.failed, todo[.j])
+        why <- if (is.list(.res)) .res$error else conditionMessage(.res)
+        cli::cli_alert_warning("model index {todo[.j]} failed, will be tried again in this session: {why}")
+      }
+    }
+  }
+  sort(.failed)
 }
 
 #' Get the nlmixr2 method used for fitting the model
@@ -1230,6 +1337,16 @@ extractVars <- function(fitlist, id = "method") {
 #' @noRd
 getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
   checkmate::assertNumeric(ci, len = 1, lower = 0, upper = 1, any.missing = FALSE, null.ok = FALSE)
+
+  .nboot <- length(fitList)
+  fitList <- fitList[!vapply(fitList, .bootFailed, logical(1))]
+  .nFail <- .nboot - length(fitList)
+  if (length(fitList) == 0L) {
+    stop("all of the bootstrap fits failed", call. = FALSE)
+  }
+  if (.nFail > 0L) {
+    warning(.nFail, " of ", .nboot, " bootstrap fits failed and are not in the summary", call. = FALSE)
+  }
 
   quantLevels <-
     c(0.5, (1 - ci) / 2, 1 - (1 - ci) / 2) # median, (1-ci)/2, 1-(1-ci)/2
@@ -1412,7 +1529,10 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
   })
 
   names(summaryList) <- varIds
-  summaryList$nboot <- length(fitList)
+  # the number asked for, also when some failed, since it names the covariance
+  summaryList$nboot <- .nboot
+  summaryList$nFail <- .nFail
+  summaryList$ci <- ci
   summaryList$warnings <- unique(summaryList$warnings)
   summaryList$message <- unique(summaryList$message)
   class(summaryList) <- "nlmixr2BoostrapSummary"
@@ -1544,7 +1664,7 @@ bootplot.nlmixr2FitCore <- function(x, ...) {
       bootstrapFit(x, x$bootSummary$nboot, plotHist = TRUE, fitName = .fitName)
     }
     if (exists(".bootPlotData", x$env)) {
-      if (x$bootSummary$nboot != x$env$.bootPlotData$deltaN) {
+      if (x$bootSummary$nboot - max(0L, x$bootSummary$nFail) != x$env$.bootPlotData$deltaN) {
         bootstrapFit(x, x$bootSummary$nboot, plotHist = TRUE, fitName = .fitName)
       }
       .bootPlotData <- x$env$.bootPlotData
