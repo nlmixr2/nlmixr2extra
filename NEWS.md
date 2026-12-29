@@ -32,7 +32,8 @@
 - `bootstrapFit()` with a larger `nboot` than before could fit some resamples
   twice and skip others when there were more than 9, because the saved files
   were sorted as text.  It also resumes when it was stopped before the first
-  model was saved.
+  model was saved.  Use `restart = TRUE` for a saved bootstrap that was extended
+  past 9 with an earlier version.
 
 - `bootplot()` and `bootstrapFit(plotHist = TRUE)` now evaluate the bootstrap
   estimates with the objective function of the fit.  They always used FOCE,

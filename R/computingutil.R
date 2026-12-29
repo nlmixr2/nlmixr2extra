@@ -581,10 +581,12 @@ bootstrapFit <- function(
     deltOBJF <- NULL
     rxode2::rxProgress(length(modelsList))
     cli::cli_h1("Loading/Calculating \u0394 Objective function")
-    # the bootstrap estimates need the same type of objective function as the fit
-    if (!(tolower(fit$ofvType) %in% c("foce", "focei"))) {
+    # The bootstrap estimates need the same type of objective function as the fit.
+    # Other methods, like saem, can have a type before they have the value.
+    if (!identical(fit$est, "foce")) {
       nlmixr2est::setOfv(fit, "focei")
     }
+    .objf <- fit$objf
     .ofvType <- tolower(fit$ofvType)
     deltOBJF <- lapply(seq_along(modelsList), function(i) {
       x <- readRDS(file.path(output_dir, paste0("fitEnsemble_", i, ".rds")))
@@ -604,7 +606,7 @@ bootstrapFit <- function(
         xPosthoc <- .bootPosthoc(x, origData, .ofvType)
         .bootSave(xPosthoc, .path)
       }
-      xPosthoc$objf - fit$objf
+      xPosthoc$objf - .objf
     })
     rxode2::rxProgressStop()
 
@@ -612,52 +614,56 @@ bootstrapFit <- function(
 
     .deltaN <- length(.deltaO)
 
-    .df <- length(fit$ini$est)
+    if (.deltaN < 2L) {
+      warning("at least 2 bootstrap fits need to work for the plot of the objective function", call. = FALSE)
+    } else {
+      .df <- length(fit$ini$est)
 
-    .chisq <- rbind(
-      data.frame(
-        deltaofv = qchisq(seq(0, 0.99, 0.01), df = .df),
-        quantiles = seq(0, 0.99, 0.01),
-        Distribution = 1L,
-        stringsAsFactors = FALSE
-      ),
-      data.frame(
-        deltaofv = .deltaO,
-        quantiles = seq(.deltaN) / .deltaN,
-        Distribution = 2L,
-        stringsAsFactors = FALSE
+      .chisq <- rbind(
+        data.frame(
+          deltaofv = qchisq(seq(0, 0.99, 0.01), df = .df),
+          quantiles = seq(0, 0.99, 0.01),
+          Distribution = 1L,
+          stringsAsFactors = FALSE
+        ),
+        data.frame(
+          deltaofv = .deltaO,
+          quantiles = seq(.deltaN) / .deltaN,
+          Distribution = 2L,
+          stringsAsFactors = FALSE
+        )
       )
-    )
 
-    .fdelta <- approxfun(seq(.deltaN) / .deltaN, .deltaO)
+      .fdelta <- approxfun(seq(.deltaN) / .deltaN, .deltaO)
 
-    .df2 <- round(mean(.deltaO, na.rm = TRUE))
+      .df2 <- round(mean(.deltaO, na.rm = TRUE))
 
-    .dfD <- data.frame(
-      label = paste(c("df\u2248", "df="), c(.df2, .df)),
-      Distribution = c(2L, 1L),
-      quantiles = 0.7,
-      deltaofv = c(.fdelta(0.7), qchisq(0.7, df = .df))
-    )
+      .dfD <- data.frame(
+        label = paste(c("df\u2248", "df="), c(.df2, .df)),
+        Distribution = c(2L, 1L),
+        quantiles = 0.7,
+        deltaofv = c(.fdelta(0.7), qchisq(0.7, df = .df))
+      )
 
-    .dfD$Distribution <- factor(
-      .dfD$Distribution,
-      c(1L, 2L),
-      c("Reference distribution", "\u0394 objective function")
-    )
+      .dfD$Distribution <- factor(
+        .dfD$Distribution,
+        c(1L, 2L),
+        c("Reference distribution", "\u0394 objective function")
+      )
 
-    .chisq$Distribution <- factor(
-      .chisq$Distribution,
-      c(1L, 2L),
-      c("Reference distribution", "\u0394 objective function")
-    )
-    .dataList <- list(
-      dfD = .dfD,
-      chisq = .chisq,
-      deltaN = .deltaN,
-      df2 = .df2
-    )
-    assign(".bootPlotData", .dataList, envir = fit$env)
+      .chisq$Distribution <- factor(
+        .chisq$Distribution,
+        c(1L, 2L),
+        c("Reference distribution", "\u0394 objective function")
+      )
+      .dataList <- list(
+        dfD = .dfD,
+        chisq = .chisq,
+        deltaN = .deltaN,
+        df2 = .df2
+      )
+      assign(".bootPlotData", .dataList, envir = fit$env)
+    }
   }
   ## Update covariance estimate
   .nm <- names(fit$theta)[!fit$foceiSkipCov[seq_along(fit$theta)]]
@@ -956,7 +962,7 @@ modelBootstrap <- function(
     )
   }
   # a fit of a resample that was drawn again is not the fit of this resample
-  unlink(c(.modelFile[.new], .fitFile[.new]))
+  unlink(c(.modelFile[.new], .fitFile[.new], .bootFile(output_dir, "posthoc", .new)))
 
   .todo <- which(!(file.exists(.modelFile) & file.exists(.fitFile)))
   if (length(.todo) < nboot) {
@@ -1148,8 +1154,9 @@ modelBootstrap <- function(
 #'   Those that were lost with their daemon are not included.
 #' @noRd
 .bootFitParallel <- function(todo, dataFile, ui, est, control, parallel, save) {
-  nDaemons <- tryCatch(sum(mirai::status()$connections), error = function(e) 0)
-  if (nDaemons == 0) {
+  .own <- !mirai::daemons_set()
+  nDaemons <- sum(mirai::status()$connections)
+  if (.own) {
     nDaemons <- min(parallel, length(todo))
     mirai::daemons(nDaemons)
     # new R sessions do not have the library paths of this session
@@ -1165,7 +1172,7 @@ modelBootstrap <- function(
     .ui = ui,
     .est = est,
     .control = control,
-    .threads = max(1L, as.integer(rxode2::getRxThreads() %/% nDaemons))
+    .threads = max(1L, as.integer(rxode2::getRxThreads() %/% max(1L, nDaemons)))
   )
   .tasks <- lapply(todo, function(.i) {
     mirai::mirai(
@@ -1180,6 +1187,14 @@ modelBootstrap <- function(
   while (length(.open) > 0L) {
     .ready <- .open[!vapply(.tasks[.open], mirai::unresolved, logical(1))]
     if (length(.ready) == 0L) {
+      # all of them died, and nothing starts them again
+      if (.own && sum(mirai::status()$connections) == 0L) {
+        # a result could have arrived just before
+        if (!any(!vapply(.tasks[.open], mirai::unresolved, logical(1)))) {
+          break
+        }
+        next
+      }
       Sys.sleep(0.05)
       next
     }

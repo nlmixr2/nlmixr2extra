@@ -198,3 +198,54 @@ test_that("bootplot() uses the objective function of the fit", {
   # so the type matters for this model
   expect_true(all(abs(.objf) > 1))
 })
+
+test_that("bootplot() uses the focei objective function for saem", {
+  withr::local_tempdir() |> withr::local_dir()
+  .dat <- nlmixr2data::theo_sd
+  .fit <- suppressWarnings(suppressMessages(
+    nlmixr2est::nlmixr2(.bpModel, .dat, "saem", control = list(print = 0, nBurn = 30, nEm = 30, covMethod = ""))
+  ))
+  .delta <- function() {
+    suppressMessages(bootstrapFit(.fit, nboot = 2, plotHist = TRUE, fitName = "saem"))
+    .d <- .fit$env$.bootPlotData$chisq
+    .d$deltaofv[as.integer(.d$Distribution) == 2L]
+  }
+  .first <- .delta()
+  expect_equal(tolower(.fit$ofvType), "focei")
+  expect_equal(.delta(), .first)
+  .post <- list.files(pattern = "^posthoc_", recursive = TRUE, full.names = TRUE)
+  expect_equal(sort(vapply(.post, function(f) abs(readRDS(f)$objf - .fit$objf), 1, USE.NAMES = FALSE)), .first)
+})
+
+test_that("it stops when all of the daemons die", {
+  withr::local_tempdir() |> withr::local_dir()
+  .pid <- Sys.getpid()
+  .fun <- eval(bquote(function(ui, data, est, control, threads = NULL) {
+    if (Sys.getpid() != .(.pid)) {
+      tools::pskill(Sys.getpid(), 9L)
+    }
+    list(fit = list(1), model = list(1))
+  }))
+  environment(.fun) <- baseenv()
+  local_mocked_bindings(.bootFitOne = .fun, .package = "nlmixr2extra")
+  setTimeLimit(elapsed = 60, transient = TRUE)
+  withr::defer(setTimeLimit())
+  expect_error(.bpBoot(nboot = 5, parallel = 2), "call the function again")
+  # and it can go on
+  expect_length(.bpBoot(nboot = 5)[[2]], 5)
+})
+
+test_that("daemons that wait for a connection are not replaced", {
+  withr::local_tempdir() |> withr::local_dir()
+  mirai::daemons(url = mirai::local_url())
+  withr::defer(mirai::daemons(0))
+  .url <- mirai::status()$daemons
+  .fun <- function(todo, ...) stop("stopped")
+  local_mocked_bindings(cli_h1 = .fun, .package = "cli")
+  expect_error(
+    loadNamespace("nlmixr2extra")$.bootFitParallel(1:2, "x", NULL, "focei", NULL, 2, identity),
+    "stopped"
+  )
+  expect_identical(mirai::status()$daemons, .url)
+  expect_true(mirai::daemons_set())
+})
