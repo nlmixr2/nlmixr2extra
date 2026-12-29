@@ -15,7 +15,8 @@ bootstrapFit(
   restart = FALSE,
   plotHist = FALSE,
   fitName = as.character(substitute(fit)),
-  returnType = c("model", "fitList", "modelList")
+  returnType = c("model", "fitList", "modelList"),
+  parallel = 0L
 )
 }
 \arguments{
@@ -48,8 +49,9 @@ for a 95 percent confidence interval}
 each subject to get selected; default value is \code{NULL} implying
 that probability of each subject is the same}
 
-\item{restart}{A boolean to try to restart an interrupted or
-incomplete boostrap.  By default this is \code{FALSE}}
+\item{restart}{A boolean to discard the saved bootstrap and start again.
+By default this is \code{FALSE}, which resumes an interrupted or incomplete
+bootstrap}
 
 \item{plotHist}{A boolean indicating if a histogram plot to assess
 how well the bootstrap is doing.  By default this is turned off
@@ -68,6 +70,10 @@ confidence intervals and standard errors updated in the estimates.
 parameters and messages) used for the bootstrap summary
 statistics.
 }}
+
+\item{parallel}{Integer; number of \code{mirai} daemons (worker processes) that
+fit the resamples.  With \code{0} (the default) or \code{1} they are fitted one after
+another in this session.  See the "Parallel estimation" section.}
 }
 \value{
 Nothing, called for the side effects; The original fit is
@@ -76,6 +82,39 @@ updated with the bootstrap confidence bands
 \description{
 Bootstrap input dataset and rerun the model to get confidence bounds and aggregated parameters
 }
+\section{Parallel estimation}{
+
+
+With \code{parallel} above 1, every daemon fits one resample at a time, and the
+threads of \code{rxode2::getRxThreads()} are divided over the daemons.  A daemon
+starts its next fit while this session saves the last one.  Each daemon first
+needs a few seconds to start and to load the model, so this does not help with
+few resamples of a model that is fitted quickly.
+
+As in \code{rxode2}, \code{mirai} daemons that are already running are used as they are
+and left running, also when there are more or fewer than \code{parallel}.  They can
+be on another computer.  Otherwise they are started for this call, which takes
+a few seconds, and stopped at the end.
+
+The resamples are drawn in this session before they are fitted, so they do not
+depend on \code{parallel}.  A fit that fails in a daemon is tried again in this
+session, since a daemon does not have everything that was defined here, like
+the R functions that a model uses.  Daemons that you start yourself need the same
+versions of the packages, and the library paths of this session
+(\code{mirai::everywhere(.libPaths(p), p = .libPaths())}).
+}
+
+\section{Resuming and failed fits}{
+
+
+Every resample and its fit are saved in a directory in the working
+directory.  A later call with the same fit only fits the resamples that are
+missing, whether the earlier one was interrupted or had a smaller \code{nboot}.
+
+A fit that fails is saved as \code{NA} and is left out of the summary, with a
+warning.
+}
+
 \examples{
 \dontrun{
 

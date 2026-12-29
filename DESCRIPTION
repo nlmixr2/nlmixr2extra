@@ -39,6 +39,7 @@ Imports:
     knitr,
     lotri,
     methods,
+    mirai (>= 2.5.1),
     nlme,
     nlmixr2est (>= 6.0.0),
     parallel,
