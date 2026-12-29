@@ -33,7 +33,7 @@ skip_on_cran()
 
 test_that("bsvReduction() compares the variances of the shared random effects", {
   .r <- expect_silent(bsvReduction(.fitBase, .fitWt))
-  expect_named(.r, c("level", "eta", "varBase", "varFit", "reduction"))
+  expect_named(.r, c("level", "eta", "varBase", "varFit", "reduction", "deltObjf"))
   expect_equal(.r$eta, c("eta.ka", "eta.cl", "eta.v"))
   expect_equal(.r$level, rep("id", 3))
   expect_equal(.r$varBase, unname(diag(.fitBase$omega)))
@@ -44,6 +44,84 @@ test_that("bsvReduction() compares the variances of the shared random effects", 
   # the other direction is an increase
   expect_lt(bsvReduction(.fitWt, .fitBase)$reduction[3], 0)
   expect_equal(bsvReduction(.fitBase, .fitBase)$reduction, rep(0, 3))
+})
+
+test_that("bsvReduction() has the change in objective function and its p-value", {
+  .d <- .fitWt$objf - .fitBase$objf
+  expect_lt(.d, 0)
+  .p <- pchisq(-.d, df = 1, lower.tail = FALSE)
+
+  .r <- bsvReduction(.fitBase, .fitWt)
+  expect_s3_class(.r, c("bsvReduction", "data.frame"), exact = TRUE)
+  expect_equal(.r$deltObjf, rep(.d, 3))
+  expect_equal(attr(.r, "objfBase"), .fitBase$objf)
+  expect_equal(attr(.r, "objfFit"), .fitWt$objf)
+  expect_equal(attr(.r, "deltObjf"), .d)
+  expect_equal(attr(.r, "dof"), 1L)
+  expect_equal(attr(.r, "pchisqr"), .p)
+
+  # removing the covariate tests the same models
+  .r <- bsvReduction(.fitWt, .fitBase)
+  expect_equal(.r$deltObjf, rep(-.d, 3))
+  expect_equal(attr(.r, "dof"), -1L)
+  expect_equal(attr(.r, "pchisqr"), .p)
+
+  # no test for the same number of parameters
+  .r <- bsvReduction(.fitBase, .fitBase)
+  expect_equal(.r$deltObjf, rep(0, 3))
+  expect_equal(attr(.r, "pchisqr"), NA_real_)
+})
+
+test_that("bsvReduction() does not count fixed parameters", {
+  .fitFix <- .bsvFit(rxode2::ini(.bsvModel, tka = fix(0.45)))
+  .r <- bsvReduction(.fitFix, .fitBase)
+  expect_equal(attr(.r, "dof"), 1L)
+})
+
+test_that("bsvReduction() does not compare different types of objective functions", {
+  .fitFoce <- .bsvFit(.bsvModel, est = "foce")
+  expect_warning(.r <- bsvReduction(.fitBase, .fitFoce), "focei and foce")
+  expect_equal(.r$deltObjf, rep(NA_real_, 3))
+  expect_equal(attr(.r, "pchisqr"), NA_real_)
+  expect_false(anyNA(.r$reduction))
+})
+
+test_that("the p-value of bsvReduction() is one-sided", {
+  .p <- loadNamespace("nlmixr2extra")$.bsvPchisqr
+  expect_equal(.p(-3.841459, 1L), 0.05, tolerance = 1e-6)
+  expect_equal(.p(3.841459, -1L), 0.05, tolerance = 1e-6)
+  expect_equal(.p(-5.991465, 2L), 0.05, tolerance = 1e-6)
+  # the larger model is worse
+  expect_equal(.p(2, 1L), 1)
+  expect_equal(.p(-2, -1L), 1)
+  expect_equal(.p(0, 1L), 1)
+  # no underflow
+  expect_gt(.p(-200, 1L), 0)
+  expect_equal(.p(-5, 0L), NA_real_)
+  expect_equal(.p(NA_real_, 1L), NA_real_)
+})
+
+test_that("bsvReduction() prints the change in objective function", {
+  .r <- bsvReduction(.fitBase, .fitWt)
+  .out <- capture.output(.ret <- withVisible(print(.r)))
+  expect_false(.ret$visible)
+  expect_identical(.ret$value, .r)
+  expect_match(.out[1], "reduction +deltObjf")
+  expect_match(.out[6], "^OFV    : base [0-9.]+ -> fit [0-9.]+ \\(dOFV -[0-9.]+\\)$")
+  expect_match(.out[7], "^p-value: (0|< 0)\\.[0-9]{4} \\(likelihood ratio test, df = 1\\)$")
+
+  attr(.r, "pchisqr") <- 1e-10
+  expect_output(print(.r), "p-value: < 0.0001 (", fixed = TRUE)
+  expect_output(print(bsvReduction(.fitBase, .fitBase)), "p-value: none")
+
+  # one row still has the change
+  .sub <- .r[.r$eta == "eta.v", ]
+  expect_output(print(.sub), "dOFV")
+  expect_equal(.sub$deltObjf, attr(.r, "deltObjf"))
+
+  # only the table without the attributes, which some functions drop
+  attr(.sub, "deltObjf") <- NULL
+  expect_length(capture.output(print(.sub)), 2)
 })
 
 test_that("bsvReduction() names the random effects in only one fit", {
@@ -87,7 +165,10 @@ test_that("bsvReduction() warns when the variances are not comparable", {
 
   .dat <- nlmixr2data::theo_sd
   .fitFewer <- .bsvFit(.bsvModel, .dat[.dat$ID != 1, ])
-  expect_warning(bsvReduction(.fitBase, .fitFewer), "132 and 121")
+  expect_warning(.r <- bsvReduction(.fitBase, .fitFewer), "132 and 121")
+  expect_equal(.r$deltObjf, rep(NA_real_, 3))
+  expect_equal(attr(.r, "pchisqr"), NA_real_)
+  expect_output(print(.r), "OFV    : base .* -> fit .* \\(not comparable\\)$")
 })
 
 test_that("bsvReduction() compares the between-occasion variability", {
@@ -136,6 +217,7 @@ test_that("bsvReduction() gives NA when the base variance is zero", {
     .bsvVariance = function(fit, arg) {
       data.frame(level = "id", eta = c("eta.cl", "eta.v"), var = fit, eval = "exp")
     },
+    .bsvObjf = function(base, fit, sameData) list(deltObjf = -1),
     .package = "nlmixr2extra"
   )
   local_mocked_s3_method("nobs", "numeric", function(object, ...) 10)

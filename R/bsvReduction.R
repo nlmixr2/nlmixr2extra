@@ -1,7 +1,8 @@
-#' Compare the random effect variances of two fits
+#' Compare the random effect variances and objective functions of two fits
 #'
 #' Calculates how much the variance of each random effect that is in both fits
-#' changes, for example after adding a covariate.
+#' changes, for example after adding a covariate, and how much the objective
+#' function value (OFV) changes.
 #'
 #' The random effects are matched by name and variability level, so
 #' between-occasion variability is compared too.  Random effects that are in
@@ -15,14 +16,32 @@
 #' when a random effect is transformed differently in the two models (like
 #' additive and log-normal), because the variances are then not comparable.
 #'
+#' The change in OFV and its p-value follow 'nlmixr2scm'.  The change is `fit`
+#' minus `base`, so a negative value is an improvement.  The p-value is from a
+#' one-sided likelihood ratio test of the larger model against the smaller one;
+#' it is 1 when the larger model does not have the lower OFV.  The degrees of
+#' freedom are the difference in the number of estimated parameters.
+#'
+#' The test assumes that one model is nested in the other, which is not
+#' checked.  There is no p-value when both have the same number of estimated
+#' parameters.  When the fits have a different number of observations, or their
+#' OFVs are different types (like FOCEi and Gaussian quadrature), the change in
+#' OFV is `NA` too.  Use [nlmixr2est::setOfv()] to give both fits the same type.
+#'
 #' @param base the reference fit, for example without the covariate
 #' @param fit the fit to compare with `base`
-#' @returns A data frame with one row per shared random effect and the columns:
+#' @returns A data frame of class `bsvReduction` with one row per shared random
+#'   effect and the columns:
 #'
 #'   - `level`: the variability level, `"id"` for between-subject variability
 #'   - `eta`: the name of the random effect
 #'   - `varBase`, `varFit`: the variance in `base` and in `fit`
 #'   - `reduction`: the reduction of the variance in percent
+#'   - `deltObjf`: the change in OFV between the fits, the same in every row
+#'
+#'   The attributes `objfBase`, `objfFit`, `deltObjf`, `dof` and `pchisqr` have
+#'   the OFV of each fit, the change, the degrees of freedom and the p-value.
+#'   They are shown below the table when it is printed.
 #' @export
 #' @examples
 #' \dontrun{
@@ -67,7 +86,8 @@ bsvReduction <- function(base, fit) {
   .bsvOnlyIn(.fit$eta[!(.keyFit %in% .keyBase)], "fit")
   .m <- .m[.w]
   .nobs <- c(stats::nobs(base), stats::nobs(fit))
-  if (.nobs[1] != .nobs[2]) {
+  .sameData <- .nobs[1] == .nobs[2]
+  if (!.sameData) {
     warning(
       "the fits have a different number of observations (",
       .nobs[1],
@@ -89,13 +109,90 @@ bsvReduction <- function(base, fit) {
   .varFit <- .fit$var[.m]
   .red <- 100 * (1 - .varFit / .varBase)
   .red[.varBase < sqrt(.Machine$double.eps)] <- NA_real_
-  data.frame(
+  .objf <- .bsvObjf(base, fit, .sameData)
+  .ret <- data.frame(
     level = .base$level[.w],
     eta = .base$eta[.w],
     varBase = .varBase,
     varFit = .varFit,
-    reduction = .red
+    reduction = .red,
+    deltObjf = .objf$deltObjf
   )
+  attributes(.ret) <- c(attributes(.ret), .objf)
+  class(.ret) <- c("bsvReduction", "data.frame")
+  .ret
+}
+
+#' Print the comparison of two fits
+#' @param x result of `bsvReduction()`
+#' @param ... passed to the `print()` method for data frames
+#' @return `x`, invisibly
+#' @export
+#' @noRd
+print.bsvReduction <- function(x, ...) {
+  print(as.data.frame(x), ...)
+  .delt <- attr(x, "deltObjf")
+  if (is.null(.delt)) {
+    # some functions drop the attributes
+    return(invisible(x))
+  }
+  cat(sprintf("\nOFV    : base %.3f -> fit %.3f", attr(x, "objfBase"), attr(x, "objfFit")))
+  .p <- attr(x, "pchisqr")
+  .dof <- attr(x, "dof")
+  if (is.na(.delt)) {
+    cat(" (not comparable)\n")
+  } else if (is.na(.p)) {
+    cat(sprintf(" (dOFV %.3f)\np-value: none, the models have the same number of estimated parameters\n", .delt))
+  } else {
+    .p <- if (.p < 0.0001) "< 0.0001" else sprintf("%.4f", .p)
+    cat(sprintf(" (dOFV %.3f)\np-value: %s (likelihood ratio test, df = %d)\n", .delt, .p, abs(.dof)))
+  }
+  invisible(x)
+}
+
+#' Change in objective function between two fits, with the conventions of nlmixr2scm
+#' @param base,fit nlmixr2 fits
+#' @param sameData do the fits have the same number of observations?
+#' @return list with `objfBase`, `objfFit`, `deltObjf` (`fit` minus `base`),
+#'   `dof` (negative when `fit` is the smaller model) and `pchisqr`
+#' @noRd
+.bsvObjf <- function(base, fit, sameData) {
+  # the objective function is first, since it can be calculated on demand and
+  # then sets the type
+  .ret <- list(objfBase = base$objf, objfFit = fit$objf)
+  .type <- c(base$ofvType, fit$ofvType)
+  .sameType <- tolower(.type[1]) == tolower(.type[2])
+  if (!.sameType) {
+    warning(
+      "the fits have different types of objective functions (",
+      .type[1],
+      " and ",
+      .type[2],
+      "), so they are not compared; see 'setOfv()'",
+      call. = FALSE
+    )
+  }
+  .ret$deltObjf <- if (sameData && .sameType) .ret$objfFit - .ret$objfBase else NA_real_
+  .ret$dof <- as.integer(attr(stats::logLik(fit), "df") - attr(stats::logLik(base), "df"))
+  .ret$pchisqr <- .bsvPchisqr(.ret$deltObjf, .ret$dof)
+  .ret
+}
+
+#' One-sided likelihood ratio test
+#' @param deltObjf change in objective function
+#' @param dof change in the number of estimated parameters
+#' @return p-value, 1 when the larger model is not better and `NA` when there is
+#'   no test
+#' @noRd
+.bsvPchisqr <- function(deltObjf, dof) {
+  if (is.na(deltObjf) || dof == 0L) {
+    return(NA_real_)
+  }
+  .stat <- -sign(dof) * deltObjf
+  if (.stat <= 0) {
+    return(1)
+  }
+  stats::pchisq(.stat, df = abs(dof), lower.tail = FALSE)
 }
 
 #' Variances of the random effects of a fit

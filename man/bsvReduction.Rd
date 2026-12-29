@@ -2,7 +2,7 @@
 % Please edit documentation in R/bsvReduction.R
 \name{bsvReduction}
 \alias{bsvReduction}
-\title{Compare the random effect variances of two fits}
+\title{Compare the random effect variances and objective functions of two fits}
 \usage{
 bsvReduction(base, fit)
 }
@@ -12,17 +12,24 @@ bsvReduction(base, fit)
 \item{fit}{the fit to compare with \code{base}}
 }
 \value{
-A data frame with one row per shared random effect and the columns:
+A data frame of class \code{bsvReduction} with one row per shared random
+effect and the columns:
 \itemize{
 \item \code{level}: the variability level, \code{"id"} for between-subject variability
 \item \code{eta}: the name of the random effect
 \item \code{varBase}, \code{varFit}: the variance in \code{base} and in \code{fit}
 \item \code{reduction}: the reduction of the variance in percent
+\item \code{deltObjf}: the change in OFV between the fits, the same in every row
 }
+
+The attributes \code{objfBase}, \code{objfFit}, \code{deltObjf}, \code{dof} and \code{pchisqr} have
+the OFV of each fit, the change, the degrees of freedom and the p-value.
+They are shown below the table when it is printed.
 }
 \description{
 Calculates how much the variance of each random effect that is in both fits
-changes, for example after adding a covariate.
+changes, for example after adding a covariate, and how much the objective
+function value (OFV) changes.
 }
 \details{
 The random effects are matched by name and variability level, so
@@ -36,6 +43,18 @@ increases, and \code{NA} when the variance in \code{base} is (nearly) zero.
 There is a warning when the fits have a different number of observations, or
 when a random effect is transformed differently in the two models (like
 additive and log-normal), because the variances are then not comparable.
+
+The change in OFV and its p-value follow 'nlmixr2scm'.  The change is \code{fit}
+minus \code{base}, so a negative value is an improvement.  The p-value is from a
+one-sided likelihood ratio test of the larger model against the smaller one;
+it is 1 when the larger model does not have the lower OFV.  The degrees of
+freedom are the difference in the number of estimated parameters.
+
+The test assumes that one model is nested in the other, which is not
+checked.  There is no p-value when both have the same number of estimated
+parameters.  When the fits have a different number of observations, or their
+OFVs are different types (like FOCEi and Gaussian quadrature), the change in
+OFV is \code{NA} too.  Use \code{\link[nlmixr2est:setOfv]{nlmixr2est::setOfv()}} to give both fits the same type.
 }
 \examples{
 \dontrun{
