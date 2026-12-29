@@ -11,6 +11,13 @@
   objective function (`deltObjf`, negative is an improvement, like
   'nlmixr2scm') and prints it with the p-value of the likelihood ratio test.
 
+* `bootstrapFit()` has a `parallel` argument, the number of `mirai` daemons that
+  fit the resamples.  Daemons that are already running are used, like in
+  'rxode2'.
+
+* `bootstrapFit()` reads the full fits back only for `returnType = "fitList"`,
+  which saves much time and memory with many resamples.
+
 * The fitting drivers (`bootstrapFit()`, `preconditionFit()`,
   `multistart()`, `covarSearchAuto()`, `resSearch()`, `iivSearch()`,
   `rerunTopN()`, `linearize()`, `profile()`, `profileFixed()`,
@@ -26,6 +33,21 @@
   run per internal fit.  Nothing changes without a listener.
 
 ## Bug fixes
+
+- `bootstrapFit()` with a larger `nboot` than before could fit some resamples
+  twice and skip others when there were more than 9, because the saved files
+  were sorted as text.  It also resumes when it was stopped before the first
+  model was saved.  Use `restart = TRUE` for a saved bootstrap that was extended
+  past 9 with an earlier version.
+
+- `bootplot()` and `bootstrapFit(plotHist = TRUE)` now evaluate the bootstrap
+  estimates with the objective function of the fit.  They always used FOCE,
+  which shifted the change in objective function of FOCEi fits with
+  proportional or combined residual error.  A FOCE fit is no longer switched to
+  the FOCEi objective function.
+
+- A failed fit in `bootstrapFit()` no longer counts as a copy of the fit before
+  it.  It is left out of the summary, with a warning, and `plotHist = TRUE` works.
 
 - `resSearch()` and `iivSearch()` on a linearized fit scale the residual
   thetas like `linearize()` does, so a refit no longer drives a small
