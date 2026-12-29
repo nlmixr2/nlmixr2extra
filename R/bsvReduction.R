@@ -69,7 +69,11 @@ bsvReduction <- function(base, fit) {
   .nobs <- c(stats::nobs(base), stats::nobs(fit))
   if (.nobs[1] != .nobs[2]) {
     warning(
-      "the fits have a different number of observations (", .nobs[1], " and ", .nobs[2], ")",
+      "the fits have a different number of observations (",
+      .nobs[1],
+      " and ",
+      .nobs[2],
+      ")",
       call. = FALSE
     )
   }
@@ -110,10 +114,13 @@ bsvReduction <- function(base, fit) {
   if (!is.list(.omega)) {
     .omega <- list(id = .omega)
   }
-  .ret <- do.call(rbind, lapply(names(.omega), function(.level) {
-    .o <- .omega[[.level]]
-    data.frame(level = .level, eta = rownames(.o), var = unname(diag(.o)))
-  }))
+  .ret <- do.call(
+    rbind,
+    lapply(names(.omega), function(.level) {
+      .o <- .omega[[.level]]
+      data.frame(level = .level, eta = rownames(.o), var = unname(diag(.o)))
+    })
+  )
   .cur <- fit$ui$muRefCurEval
   .ret$eval <- .cur$curEval[match(.ret$eta, .cur$parameter)]
   .ret$eval[is.na(.ret$eval)] <- ""

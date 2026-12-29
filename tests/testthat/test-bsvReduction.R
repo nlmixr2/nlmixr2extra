@@ -111,10 +111,13 @@ test_that("bsvReduction() compares the between-occasion variability", {
     })
   }
   .fitIov <- .bsvFit(.iov, .dat)
-  .fitIovWt <- .bsvFit(rxode2::ini(
-    rxode2::model(.iov, v <- exp(tv + eta.v + cov.wt.v * log(WT / 70))),
-    cov.wt.v = 1
-  ), .dat)
+  .fitIovWt <- .bsvFit(
+    rxode2::ini(
+      rxode2::model(.iov, v <- exp(tv + eta.v + cov.wt.v * log(WT / 70))),
+      cov.wt.v = 1
+    ),
+    .dat
+  )
   .r <- bsvReduction(.fitIov, .fitIovWt)
   expect_equal(.r$level, c("id", "id", "occ"))
   expect_equal(.r$eta, c("eta.cl", "eta.v", "iov.ka"))
