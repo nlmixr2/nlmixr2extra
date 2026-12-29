@@ -23,7 +23,8 @@ effect and the columns:
 }
 
 The attributes \code{objfBase}, \code{objfFit}, \code{deltObjf}, \code{dof} and \code{pchisqr} have
-the OFV of each fit, the change, the degrees of freedom and the p-value.
+the OFV of each fit, the change, the degrees of freedom (negative when \code{fit}
+is the smaller model) and the p-value.
 They are shown below the table when it is printed.
 }
 \description{
@@ -55,6 +56,9 @@ checked.  There is no p-value when both have the same number of estimated
 parameters.  When the fits have a different number of observations, or their
 OFVs are different types (like FOCEi and Gaussian quadrature), the change in
 OFV is \code{NA} too.  Use \code{\link[nlmixr2est:setOfv]{nlmixr2est::setOfv()}} to give both fits the same type.
+Only the name of the type (\code{fit$ofvType}) is compared, and some methods share
+one, like "foce" and "focep" or REML and ML with "nlme".  Use the same method
+for both fits.
 }
 \examples{
 \dontrun{

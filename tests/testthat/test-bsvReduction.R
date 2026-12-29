@@ -86,6 +86,47 @@ test_that("bsvReduction() does not compare different types of objective function
   expect_false(anyNA(.r$reduction))
 })
 
+test_that("bsvReduction() counts the mu-referenced parameters", {
+  .mu <- function() {
+    ini({
+      tka <- 0.45
+      tcl <- 1
+      tv <- 3.45
+      cov.wt.v <- 1
+      eta.ka ~ 0.6
+      eta.cl ~ 0.3
+      eta.v ~ 0.1
+      add.sd <- 0.7
+    })
+    model({
+      ka <- exp(tka + eta.ka)
+      cl <- exp(tcl + eta.cl)
+      v <- exp(tv + eta.v + cov.wt.v * lwt)
+      linCmt() ~ add(add.sd)
+    })
+  }
+  .dat <- nlmixr2data::theo_sd
+  .dat$lwt <- log(.dat$WT / 70)
+  .r <- bsvReduction(.bsvFit(.bsvModel, .dat, "mfocei"), .bsvFit(.mu, .dat, "mfocei"))
+  expect_equal(attr(.r, "dof"), 1L)
+  expect_false(is.na(attr(.r, "pchisqr")))
+})
+
+test_that("bsvReduction() does not compare objective functions with different constants", {
+  .saem <- function(adjObf) {
+    suppressWarnings(suppressMessages(nlmixr2est::nlmixr2(
+      .bsvModel,
+      nlmixr2data::theo_sd,
+      "saem",
+      control = nlmixr2est::saemControl(print = 0, nBurn = 10, nEm = 10, adjObf = adjObf)
+    )))
+  }
+  .with <- .saem(TRUE)
+  expect_warning(.r <- bsvReduction(.with, .saem(FALSE)), "different constants")
+  expect_equal(.r$deltObjf, rep(NA_real_, 3))
+  expect_no_warning(bsvReduction(.with, .with))
+})
+
 test_that("the p-value of bsvReduction() is one-sided", {
   .p <- loadNamespace("nlmixr2extra")$.bsvPchisqr
   expect_equal(.p(-3.841459, 1L), 0.05, tolerance = 1e-6)
@@ -118,6 +159,10 @@ test_that("bsvReduction() prints the change in objective function", {
   .sub <- .r[.r$eta == "eta.v", ]
   expect_output(print(.sub), "dOFV")
   expect_equal(.sub$deltObjf, attr(.r, "deltObjf"))
+
+  # two comparisons do not have one change
+  .both <- rbind(.r, bsvReduction(.fitBase, .fitBase))
+  expect_length(capture.output(print(.both)), 7)
 
   # only the table without the attributes, which some functions drop
   attr(.sub, "deltObjf") <- NULL
@@ -208,6 +253,11 @@ test_that("bsvReduction() compares the between-occasion variability", {
   # a fit without occasions has a matrix instead of a list
   .fitNoIov <- .bsvFit(.bsvModel, .dat)
   .r <- suppressMessages(bsvReduction(.fitIov, .fitNoIov))
+  # `logLik()` is right for these fits
+  expect_equal(
+    attr(.r, "dof"),
+    as.integer(attr(logLik(.fitNoIov), "df") - attr(logLik(.fitIov), "df"))
+  )
   expect_equal(.r$eta, c("eta.cl", "eta.v"))
 })
 
