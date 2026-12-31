@@ -62,16 +62,7 @@
 getMinAICFit <- function(..., excludeBoundary = TRUE, k = 2) {
   # Flatten so that lists of model fits are treated the same as individual
   # model fits given as separate arguments (see the `...` documentation).
-  fits <- list()
-  for (arg in list(...)) {
-    if (inherits(arg, "nlmixr2FitCore") || inherits(arg, "try-error")) {
-      fits <- c(fits, list(arg))
-    } else if (is.list(arg)) {
-      fits <- c(fits, arg)
-    } else {
-      fits <- c(fits, list(arg))
-    }
-  }
+  fits <- .fitFlatten(list(...))
   origAIC <- vapply(X = fits, FUN = tryAIC, FUN.VALUE = 1, k = k)
   fitAIC <- origAIC
   if (excludeBoundary) {

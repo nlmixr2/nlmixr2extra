@@ -342,7 +342,8 @@ optimProfile <- function(
       origMinOFV <- NA # Only give the warning once
     }
     targetOfv <- currentMinOFV + ofvIncrease
-    if (all(targetOfv > ret$OFV)) {
+    extrapolating <- all(targetOfv > ret$OFV)
+    if (extrapolating) {
       # extrapolate
       # Find the closest two rows for extrapolation
       extrapRows <- ret[!is.na(ret$OFV), ]
@@ -411,6 +412,11 @@ optimProfile <- function(
         messageProfileComplete(which, direction = direction, "complete due to achieving OFV within specified tolerance")
       } else {
         stop("Unclear convergece criteria, please report a bug") # nocov
+      }
+      if (convergedOfv && extrapolating) {
+        # `currentPar` is the next value of the outward search, which was never
+        # tried.  The bound is the value that achieved the target OFV.
+        currentPar <- ret[[which]][which.min(abs(targetOfv - ret$OFV))]
       }
       storeBound <- data.frame(Parameter = which, X = currentPar, profileBound = direction * ofvIncrease)
       names(storeBound)[2] <- which
