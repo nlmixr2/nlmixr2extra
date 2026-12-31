@@ -47,6 +47,10 @@
   model was saved.  Use `restart = TRUE` for a saved bootstrap that was extended
   past 9 with an earlier version.
 
+- `profile()` and `profileLlp()` no longer return a bound that is too far out
+  when a value within `ofvtol` was found while the search was still moving
+  outward.  They returned the next value of the search, which was never tried.
+
 - `bootplot()` and `bootstrapFit(plotHist = TRUE)` now evaluate the bootstrap
   estimates with the objective function of the fit.  They always used FOCE,
   which shifted the change in objective function of FOCEi fits with
