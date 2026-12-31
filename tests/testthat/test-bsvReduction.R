@@ -128,7 +128,7 @@ test_that("bsvReduction() does not compare objective functions with different co
 })
 
 test_that("the p-value of bsvReduction() is one-sided", {
-  .p <- loadNamespace("nlmixr2extra")$.bsvPchisqr
+  .p <- loadNamespace("nlmixr2extra")$.fitPchisqr
   expect_equal(.p(-3.841459, 1L), 0.05, tolerance = 1e-6)
   expect_equal(.p(3.841459, -1L), 0.05, tolerance = 1e-6)
   expect_equal(.p(-5.991465, 2L), 0.05, tolerance = 1e-6)
@@ -267,10 +267,11 @@ test_that("bsvReduction() gives NA when the base variance is zero", {
     .bsvVariance = function(fit, arg) {
       data.frame(level = "id", eta = c("eta.cl", "eta.v"), var = fit, eval = "exp")
     },
-    .bsvObjf = function(base, fit, sameData) list(deltObjf = -1),
+    .fitSummary = function(fit, arg) NULL,
+    .fitDiffer = function(base, fit) character(0),
+    .fitLrt = function(base, fit) list(deltObjf = -1),
     .package = "nlmixr2extra"
   )
-  local_mocked_s3_method("nobs", "numeric", function(object, ...) 10)
   expect_equal(.cur$bsvReduction(c(1e-13, 0.2), c(0.1, 0.1))$reduction, c(NA, 50))
   expect_equal(.cur$bsvReduction(c(0, 0.2), c(0, 0))$reduction, c(NA, 100))
 })
