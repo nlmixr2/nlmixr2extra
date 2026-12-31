@@ -797,12 +797,15 @@ sampling <- function(data, nsamp = NULL, uid_colname, pvalues = NULL, performStr
   # would hand the same new id to subjects from different strata
   .env <- new.env(parent = emptyenv())
   .env$new_id <- 1
+  # original ids in the order of the new ids, so a resample can be identified
+  .env$ids <- NULL
 
   # the rows of each subject, so a draw is a lookup instead of a scan
   uidRows <- split(seq_len(nrow(data)), idCol)
 
   # populate a dataframe from the sampled uids, giving each draw a new id
   .sliceUid <- function(uids_samp) {
+    .env$ids <- c(.env$ids, uids_samp)
     do.call(
       rbind,
       lapply(uids_samp, function(u) {
@@ -846,10 +849,12 @@ sampling <- function(data, nsamp = NULL, uid_colname, pvalues = NULL, performStr
       uids_samp <- .sampleUid(uids, size = stratN[[i]], prob = .stratProb(pvalues, allUid, uids))
       .sliceUid(uids_samp)
     })
-    do.call("rbind", sampledDataSubsets)
+    .ret <- do.call("rbind", sampledDataSubsets)
   } else {
-    .sliceUid(.sampleUid(allUid, size = nsamp, prob = pvalues))
+    .ret <- .sliceUid(.sampleUid(allUid, size = nsamp, prob = pvalues))
   }
+  attr(.ret, "bootIds") <- .env$ids
+  .ret
 }
 
 #' Fitting multiple bootstrapped models without aggregaion; called by the function bootstrapFit()
@@ -926,6 +931,7 @@ modelBootstrap <- function(
     bootstrapMd5 <- fit$md5
     assign("bootstrapMd5", bootstrapMd5, envir = fit$env)
   }
+  .parentMd5 <- fit$bootstrapMd5
 
   output_dir <-
     paste0("nlmixr2BootstrapCache_", fitName, "_", fit$bootstrapMd5) # a new directory with this name will be created
@@ -981,11 +987,12 @@ modelBootstrap <- function(
     .bootSave(res$model, .modelFile[i])
   }
   if (parallel > 1L && length(.todo) > 1L) {
-    .todo <- .bootFitParallel(.todo, .dataFile, ui, fitMeth, .ctl, parallel, .save)
+    .todo <- .bootFitParallel(.todo, .dataFile, ui, fitMeth, .ctl, parallel, .save, .parentMd5)
   }
   for (.i in .todo) {
     cli::cli_h1(paste0("Running nlmixr2 for model index: ", .i))
-    .res <- .bootFitOne(ui, readRDS(.dataFile[.i]), fitMeth, .ctl)
+    .d <- readRDS(.dataFile[.i])
+    .res <- .bootFitOne(ui, .d, fitMeth, .ctl, resample = .bootResample(.d, .parentMd5, .i))
     if (!is.null(.res$error)) {
       message("error fitting the model")
       message(.res$error)
@@ -1110,11 +1117,12 @@ modelBootstrap <- function(
 #' @param est estimation method
 #' @param control control for the estimation method
 #' @param threads number of threads to use, `NULL` to leave it as it is
+#' @param resample info on the resample, from `.bootResample()`, or `NULL`
 #' @return list with `fit` (the content of an RDS file with the fit, since
 #'   compressing a fit can take longer than fitting it), `model` (its summary) and
 #'   `error`; the first two are `NA` when there is an error
 #' @noRd
-.bootFitOne <- function(ui, data, est, control, threads = NULL) {
+.bootFitOne <- function(ui, data, est, control, threads = NULL, resample = NULL) {
   if (!is.null(threads)) {
     .old <- rxode2::getRxThreads()
     rxode2::setRxThreads(threads)
@@ -1123,6 +1131,9 @@ modelBootstrap <- function(
   tryCatch(
     {
       .fit <- suppressWarnings(nlmixr2est::nlmixr2(ui, data, est = est, control = control))
+      if (!is.null(resample)) {
+        assign("bootstrapResample", resample, envir = .fit$env)
+      }
       .file <- tempfile(fileext = ".rds")
       on.exit(unlink(.file), add = TRUE)
       saveRDS(.fit, .file)
@@ -1142,6 +1153,16 @@ modelBootstrap <- function(
   )
 }
 
+#' Info on a resample that is saved with its fit
+#' @param data resampled data, with the original ids in `bootIds`
+#' @param parentMd5 md5 of the fit that was resampled
+#' @param i number of the resample
+#' @return list with `parentMd5`, `index` and `ids`
+#' @noRd
+.bootResample <- function(data, parentMd5, i) {
+  list(parentMd5 = parentMd5, index = i, ids = attr(data, "bootIds"))
+}
+
 #' Fit resamples in mirai daemons
 #'
 #' @param todo numbers of the resamples to fit
@@ -1150,10 +1171,11 @@ modelBootstrap <- function(
 #' @param parallel number of daemons to start when there are none
 #' @param save function with the number of the resample and its result; it is
 #'   called in this session as soon as a fit is ready
+#' @param parentMd5 md5 of the fit that was resampled, see `.bootResample()`
 #' @return numbers of the resamples that failed, to try again in this session.
 #'   Those that were lost with their daemon are not included.
 #' @noRd
-.bootFitParallel <- function(todo, dataFile, ui, est, control, parallel, save) {
+.bootFitParallel <- function(todo, dataFile, ui, est, control, parallel, save, parentMd5 = NULL) {
   .own <- !mirai::daemons_set()
   nDaemons <- sum(mirai::status()$connections)
   if (.own) {
@@ -1175,9 +1197,10 @@ modelBootstrap <- function(
     .threads = max(1L, as.integer(rxode2::getRxThreads() %/% max(1L, nDaemons)))
   )
   .tasks <- lapply(todo, function(.i) {
+    .d <- readRDS(dataFile[.i])
     mirai::mirai(
-      .f(.ui, .data, .est, .control, .threads),
-      .args = c(.args, list(.data = readRDS(dataFile[.i])))
+      .f(.ui, .data, .est, .control, .threads, .resample),
+      .args = c(.args, list(.data = .d, .resample = .bootResample(.d, parentMd5, .i)))
     )
   })
   # when interrupted, with daemons that keep running
