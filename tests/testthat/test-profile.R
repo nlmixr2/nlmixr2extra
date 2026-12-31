@@ -224,3 +224,42 @@ test_that("profile a standard model with correlated etas", {
     c("Parameter", "OFV", "tka", "tcl", "tv", "add.sd", "eta.ka", "eta.cl", "eta.v") %in% names(profadd.sd)
   ))
 })
+
+test_that("profileLlp() returns the value that achieved the OFV when it is still extrapolating", {
+  # A profile that is exactly quadratic, OFV = 100 + ((A - 5) / 0.1)^2, so the
+  # bounds are known and no model has to be fit.
+  .se <- 0.1
+  .ofvIncrease <- qchisq(0.95, df = 1)
+  .bound <- .se * sqrt(.ofvIncrease)
+  local_mocked_bindings(
+    profileFixedSingle = function(fitted, which) {
+      data.frame(Parameter = "A", OFV = 100 + ((which$A - 5) / .se)^2, A = which$A)
+    }
+  )
+  .start <- data.frame(Parameter = "A", OFV = 100, A = 5)
+  .profile <- function(par, direction, ofvtol = 0.02) {
+    .ret <- suppressMessages(optimProfile(
+      par = par,
+      fitted = NULL,
+      optimDf = .start,
+      which = "A",
+      ofvIncrease = .ofvIncrease,
+      direction = direction,
+      lower = if (direction > 0) 5 else -Inf,
+      upper = if (direction > 0) Inf else 5,
+      ofvtol = ofvtol
+    ))
+    .ret[!is.na(.ret$profileBound), ]
+  }
+
+  for (.direction in c(-1, 1)) {
+    # just inside the bound, but within the tolerance
+    .inside <- 5 + .direction * .bound * 0.999
+    .ret <- .profile(.inside, .direction)
+    expect_equal(.ret$A, .inside)
+    expect_equal(.ret$profileBound, .direction * .ofvIncrease)
+    # just outside, the bound is interpolated between two values as before
+    .outside <- 5 + .direction * .bound * 1.001
+    expect_equal(.profile(.outside, .direction)$A - 5, .direction * .bound, tolerance = 0.01)
+  }
+})

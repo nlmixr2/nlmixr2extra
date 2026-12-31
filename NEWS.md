@@ -70,6 +70,13 @@
   they were estimated on (`fit$bootstrapResample`), so refits of different
   models on the same resamples can be paired.
 
+* Added `modelCompare()`, which compares two or more fits: the change in
+  objective function and the likelihood ratio test against a reference model
+  (also corrected for a variance on the boundary), AIC, BIC and Akaike weights.
+  Fits with different data or another type of objective function are not
+  compared.  `bsvReduction()` uses the same calculations, and now also warns when
+  the fits have a different number of subjects or other observed values.
+
 * Added `ciCompare()`, which compares the confidence intervals of any number of
   methods: covariances of the fit, `bootstrapFit()`, `profile()`, 'nlmixr2boot',
   'nlmixr2llp', 'nlmixr2sir', other fits and your own intervals or samples.  It
@@ -109,6 +116,10 @@
   were sorted as text.  It also resumes when it was stopped before the first
   model was saved.  Use `restart = TRUE` for a saved bootstrap that was extended
   past 9 with an earlier version.
+
+- `profile()` and `profileLlp()` no longer return a bound that is too far out
+  when a value within `ofvtol` was found while the search was still moving
+  outward.  They returned the next value of the search, which was never tried.
 
 - `bootplot()` and `bootstrapFit(plotHist = TRUE)` now evaluate the bootstrap
   estimates with the objective function of the fit.  They always used FOCE,
