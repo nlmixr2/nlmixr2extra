@@ -41,9 +41,10 @@ The reduction is \code{100*(1 - varFit/varBase)}: a percentage of the variance,
 not of the standard deviation or the CV\%.  It is negative when the variance
 increases, and \code{NA} when the variance in \code{base} is (nearly) zero.
 
-There is a warning when the fits have a different number of observations, or
-when a random effect is transformed differently in the two models (like
-additive and log-normal), because the variances are then not comparable.
+There is a warning when the fits have different data (another number of
+observations or subjects, or other observed values), or when a random effect
+is transformed differently in the two models (like additive and log-normal),
+because the variances are then not comparable.
 
 The change in OFV and its p-value follow 'nlmixr2scm'.  The change is \code{fit}
 minus \code{base}, so a negative value is an improvement.  The p-value is from a
@@ -53,12 +54,16 @@ freedom are the difference in the number of estimated parameters.
 
 The test assumes that one model is nested in the other, which is not
 checked.  There is no p-value when both have the same number of estimated
-parameters.  When the fits have a different number of observations, or their
-OFVs are different types (like FOCEi and Gaussian quadrature), the change in
-OFV is \code{NA} too.  Use \code{\link[nlmixr2est:setOfv]{nlmixr2est::setOfv()}} to give both fits the same type.
+parameters.  When the fits have different data, or their OFVs are different
+types (like FOCEi and Gaussian quadrature), the change in OFV is \code{NA} too.  Use
+\code{\link[nlmixr2est:setOfv]{nlmixr2est::setOfv()}} to give both fits the same type.
 Only the name of the type (\code{fit$ofvType}) is compared, and some methods share
 one, like "foce" and "focep" or REML and ML with "nlme".  Use the same method
 for both fits.
+
+The p-value is conservative when the larger model also has another random
+effect, since a variance of zero is on the boundary; \code{\link[=modelCompare]{modelCompare()}} accounts
+for this and adds the information criteria.
 }
 \examples{
 \dontrun{
@@ -89,4 +94,7 @@ fitWt <- fitBase |>
 
 bsvReduction(fitBase, fitWt)
 }
+}
+\seealso{
+\code{\link[=modelCompare]{modelCompare()}} to compare two or more fits
 }

@@ -1,5 +1,12 @@
 # nlmixr2extra (development version)
 
+* Added `modelCompare()`, which compares two or more fits: the change in
+  objective function and the likelihood ratio test against a reference model
+  (also corrected for a variance on the boundary), AIC, BIC and Akaike weights.
+  Fits with different data or another type of objective function are not
+  compared.  `bsvReduction()` uses the same calculations, and now also warns when
+  the fits have a different number of subjects or other observed values.
+
 * Added `ciCompare()`, which compares the confidence intervals of any number of
   methods: covariances of the fit, `bootstrapFit()`, `profile()`, 'nlmixr2boot',
   'nlmixr2llp', 'nlmixr2sir', other fits and your own intervals or samples.  It
