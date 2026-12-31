@@ -41,6 +41,12 @@
 
 ## Bug fixes
 
+- `multistart()` now keys its cache on the data and the estimation control as
+  well as the model and starting points, so rerunning it with other data or
+  another `estControl` no longer reports the earlier run's cached fits.  A
+  named `cacheDir` holding a run with other inputs is discarded with a
+  warning (#141).
+
 - `bootstrapFit()` with a larger `nboot` than before could fit some resamples
   twice and skip others when there were more than 9, because the saved files
   were sorted as text.  It also resumes when it was stopped before the first
