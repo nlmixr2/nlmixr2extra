@@ -41,6 +41,10 @@
 
 ## Bug fixes
 
+- `multistart()` with `screen = "none"` now estimates every candidate, as
+  documented, instead of only the first `nFit`; a smaller `nFit` is ignored
+  with a warning (#142).
+
 - `bootstrapFit()` with a larger `nboot` than before could fit some resamples
   twice and skip others when there were more than 9, because the saved files
   were sorted as text.  It also resumes when it was stopped before the first
