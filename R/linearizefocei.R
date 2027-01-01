@@ -1,3 +1,21 @@
+#' Get the FOCEi inner model that also outputs the etas
+#'
+#' Since nlmixr2est#1323 `foceiModel$innerOeta` is raw, incomplete model text and
+#' the model to solve is `foceiInnerOeta`.  nlmixr2est 7.2.1 and earlier have no
+#' `foceiInnerOeta`; there `foceiModel$innerOeta` is the model to solve, in
+#' separate lines with `optExpression = FALSE`.
+#'
+#' @param ui rxode2 ui object
+#' @return model that can be given to `rxode2::rxSolve()`
+#' @noRd
+.innerOetaModel <- function(ui) {
+  .model <- ui$foceiInnerOeta
+  if (is.null(.model)) {
+    .model <- paste(ui$foceiModel$innerOeta, collapse = "\n")
+  }
+  .model
+}
+
 #' Extract derivatives from NLME model fitted with FOCE
 #'
 #' @param fit object fitted with nlmixr2 of class nlmixr2.focei
@@ -35,7 +53,7 @@ getDeriv <- function(fit) {
   stopifnot(sum(grepl("rx__sens_rx_r__BY_ETA_\\d+___", innerModel$inner$lhs)) >= ncol(eta))
 
   derv <- rxode2::rxSolve(
-    innerModel$innerOeta,
+    .innerOetaModel(ui),
     oData,
     params = params_df,
     addDosing = FALSE,
