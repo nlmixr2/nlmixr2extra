@@ -1,5 +1,9 @@
 # nlmixr2extra (development version)
 
+* `linearize()` works again with the development version of 'nlmixr2est', where
+  it stopped with "Expecting a single string value" (#162).  With the released
+  'nlmixr2est' this also happened for fits with `optExpression = FALSE`.
+
 * Added `modelCompare()`, which compares two or more fits: the change in
   objective function and the likelihood ratio test against a reference model
   (also corrected for a variance on the boundary), AIC, BIC and Akaike weights.

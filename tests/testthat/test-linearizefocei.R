@@ -963,3 +963,54 @@ test_that(".uiEtaNames drops correlated-block off-diagonals (#126)", {
   .mu <- paste0("mu_", .uiEtaNames(uiCorr), " = theta.", .uiEtaNames(uiCorr), " + ", .uiEtaNames(uiCorr))
   expect_silent(str2lang(paste0("{", paste(.mu, collapse = "\n"), "}")))
 })
+
+test_that(".innerOetaModel() gives a complete model for rxSolve() (#162)", {
+  one.cmt <- function() {
+    ini({
+      tka <- 0.45
+      tcl <- 1
+      tv <- 3.45
+      eta.ka ~ 0.6
+      eta.cl ~ 0.3
+      add.sd <- 0.7
+    })
+    model({
+      ka <- exp(tka + eta.ka)
+      cl <- exp(tcl + eta.cl)
+      v <- exp(tv)
+      linCmt() ~ add(add.sd)
+    })
+  }
+  ev <- rxode2::et(amt = 320) |>
+    rxode2::et(c(1, 4, 12))
+  params <- c(
+    "THETA[1]" = 0.45,
+    "THETA[2]" = 1,
+    "THETA[3]" = 3.45,
+    "THETA[4]" = 0.7,
+    "ETA[1]" = 0.1,
+    "ETA[2]" = -0.2
+  )
+  ka <- exp(0.45 + 0.1)
+  cl <- exp(1 - 0.2)
+  v <- exp(3.45)
+  kel <- cl / v
+  time <- c(1, 4, 12)
+  cp <- 320 * ka / (v * (ka - kel)) * (exp(-kel * time) - exp(-ka * time))
+
+  for (optExpression in c(TRUE, FALSE)) {
+    ui <- rxode2::rxUiDecompress(rxode2::assertRxUi(one.cmt))
+    ui$control <- nlmixr2est::foceiControl(optExpression = optExpression)
+    solved <- rxode2::rxSolve(
+      .innerOetaModel(ui),
+      ev,
+      params = params,
+      addDosing = FALSE,
+      returnType = "data.frame"
+    )
+    expect_equal(solved$rx_pred_, cp, tolerance = 1e-4)
+    expect_equal(solved$rx__ETA1, rep(0.1, 3))
+    expect_equal(solved$rx__ETA2, rep(-0.2, 3))
+    expect_true("rx__sens_rx_pred__BY_ETA_1___" %in% names(solved))
+  }
+})
